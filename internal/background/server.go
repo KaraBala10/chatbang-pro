@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/fatih/color"
 )
 
 // Chat is a browser session that answers prompts.
@@ -176,8 +178,12 @@ func (s *Server) handle(conn *net.UnixConn) {
 	conn.Close()
 
 	// The command is done; load the next chat while nobody is waiting for it.
-	if s.chat != nil && s.chat.Open(req.ChatURL) == nil {
-		s.ready = req.ChatURL
+	if s.chat != nil {
+		if s.chat.Open(req.ChatURL) == nil {
+			s.ready = req.ChatURL
+		} else {
+			s.closeChat() // the next command starts afresh
+		}
 	}
 }
 
@@ -187,6 +193,7 @@ func (s *Server) turn(req request, out output, commands *bufio.Reader) (err erro
 	stdout, stderr := os.Stdout, os.Stderr
 	os.Stdout, os.Stderr = out.stdout, out.stderr
 	defer func() { os.Stdout, os.Stderr = stdout, stderr }()
+	color.NoColor = req.NoColor
 
 	if s.chat != nil && !s.chat.Alive() {
 		s.closeChat()

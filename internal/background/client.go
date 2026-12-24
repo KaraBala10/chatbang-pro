@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/fatih/color"
 )
 
 const (
@@ -29,7 +31,7 @@ const ServeFlag = "--background-server"
 // Send answers one prompt through the background browser, starting it when
 // needed, and returns the exit code of the command.
 func Send(stateDir, build, chatURL, message string, files []string) (int, error) {
-	req := request{Kind: kindTurn, Build: build, ChatURL: chatURL, Message: message, Files: files}
+	req := request{Kind: kindTurn, Build: build, ChatURL: chatURL, Message: message, Files: files, NoColor: color.NoColor}
 	for range 2 {
 		conn, err := connect(stateDir)
 		if err != nil {

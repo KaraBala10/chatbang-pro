@@ -34,6 +34,8 @@ type request struct {
 	ChatURL string   `json:"chatUrl,omitempty"`
 	Message string   `json:"message,omitempty"`
 	Files   []string `json:"files,omitempty"` // absolute paths
+	// NoColor is decided by the command: the server has no terminal of its own.
+	NoColor bool `json:"noColor,omitempty"`
 }
 
 func socketPath(stateDir string) string { return filepath.Join(stateDir, "background.sock") }

@@ -6,6 +6,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/fatih/color"
 )
 
 // screen replays terminal output the way a terminal of the given height shows
@@ -84,6 +86,15 @@ func manualPrinter(out io.Writer, height int) *livePrinter {
 const liveReply = "## عنوان Title\n\nA **bold** word and `code`.\n\n1. One\n   - nested\n\n2. Two\n\n```go\nfunc main() {\n\n\tprintln(1)\n}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n> quote\n\nLast paragraph, long enough to be previewed on a single line while it is still being written."
 
 func TestLivePrinterEndsLikeTheWholeReply(t *testing.T) {
+	defer func(was bool) { color.NoColor = was }(color.NoColor)
+	for _, plain := range []bool{true, false} {
+		color.NoColor = plain
+		testEndsLikeTheWholeReply(t)
+	}
+}
+
+func testEndsLikeTheWholeReply(t *testing.T) {
+	t.Helper()
 	long := liveReply + "\n\n```go\n" + strings.Repeat("x := 1 // a line of code that is quite a bit wider than the screen is\n", 30) + "```\n\nThe end, **with bold text that runs over the end of its line and on**."
 	for _, reply := range []string{liveReply, long} {
 		whole := replyOpen + "\n" + renderTerminalMarkdown(reply) + "\n" + replyClose + "\n"

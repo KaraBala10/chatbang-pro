@@ -74,7 +74,7 @@ func importProfile(browser, profileDir string, cookies []browsers.Cookie) error 
 	if err := applyCookies(ctx, cookies); err != nil {
 		return fmt.Errorf("could not apply imported cookies: %w", err)
 	}
-	if err := chromedp.Run(ctx, chromedp.Navigate(chaturl.DefaultURL)); err != nil {
+	if err := chromedp.Run(ctx, goTo(chaturl.DefaultURL)); err != nil {
 		return fmt.Errorf("could not open ChatGPT: %w", err)
 	}
 

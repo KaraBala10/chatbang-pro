@@ -16,6 +16,7 @@ import (
 
 	"github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/input"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
 
@@ -96,14 +97,29 @@ func (s *Session) Open(chatURL string) error {
 	case <-s.interrupts:
 	default:
 	}
-	if err := chromedp.Run(s.ctx, chromedp.Navigate(chatURL)); err != nil {
+	ctx, cancel := context.WithTimeout(s.ctx, openTimeout)
+	defer cancel()
+	if err := chromedp.Run(ctx, goTo(chatURL)); err != nil {
 		return err
 	}
-	if err := waitForChatReady(s.ctx, chatURL); err != nil {
+	if err := waitForChatReady(ctx, chatURL); err != nil {
 		return err
 	}
 	s.snapshotChats()
 	return nil
+}
+
+// goTo starts loading a page. Unlike chromedp.Navigate it does not wait for the
+// load event, which never comes when a single picture or script hangs;
+// waitForChatReady looks for what is actually needed.
+func goTo(url string) chromedp.Action {
+	return chromedp.ActionFunc(func(ctx context.Context) error {
+		_, _, errorText, _, err := page.Navigate(url).Do(ctx)
+		if err == nil && errorText != "" {
+			err = fmt.Errorf("could not open %s: %s", url, errorText)
+		}
+		return err
+	})
 }
 
 // Alive reports whether the browser still responds.
@@ -493,7 +509,7 @@ func (s *Session) openTab() error {
 	s.ctx, s.ctxCancel = chromedp.NewContext(s.allocCtx, chromedp.WithErrorf(suppressChromedpNoise))
 	s.capture = listenConversation(s.ctx)
 	fmt.Fprintf(os.Stderr, "Opening %s…\n", s.chatURL)
-	if err := chromedp.Run(s.ctx, enableNetwork(), enableCopyHook(), chromedp.Navigate(s.chatURL)); err != nil {
+	if err := chromedp.Run(s.ctx, enableNetwork(), enableCopyHook(), goTo(s.chatURL)); err != nil {
 		return err
 	}
 	if s.filesDir != "" {
@@ -666,7 +682,7 @@ func (s *Session) reloadConversation() error {
 		return fmt.Errorf("no conversation url")
 	}
 	fmt.Fprintln(os.Stderr, "Composer was stuck; reloading the chat…")
-	if err := chromedp.Run(s.ctx, chromedp.Navigate(target)); err != nil {
+	if err := chromedp.Run(s.ctx, goTo(target)); err != nil {
 		return err
 	}
 	if err := waitForChatReady(s.ctx, target); err != nil {

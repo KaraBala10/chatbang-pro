@@ -55,7 +55,7 @@ func ensureCustomGPTPage(ctx context.Context, chatURL, gptPrefix string) error {
 	}
 
 	fmt.Fprintln(os.Stderr, "ChatGPT left the custom GPT — reopening…")
-	if err := chromedp.Run(ctx, chromedp.Navigate(chatURL)); err != nil {
+	if err := chromedp.Run(ctx, goTo(chatURL)); err != nil {
 		return err
 	}
 	if err := chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond)); err != nil {
@@ -147,6 +147,19 @@ func (s *Session) loggedIn() bool {
 	return chromedp.Run(s.ctx, chromedp.Evaluate(js, &ok, awaitPromise)) == nil && ok
 }
 
+// waitForLoad gives the page a moment to finish loading, so that its buttons
+// respond, but does not insist: one stuck picture would hold it up forever.
+func waitForLoad(ctx context.Context) {
+	deadline := time.Now().Add(loadGrace)
+	for time.Now().Before(deadline) {
+		var state string
+		if err := chromedp.Run(ctx, chromedp.Evaluate(`document.readyState`, &state)); err != nil || state == "complete" {
+			return
+		}
+		time.Sleep(pollIntervalDone)
+	}
+}
+
 func waitForChatReady(ctx context.Context, chatURL string) error {
 	gptPrefix := chaturl.CustomGPTPathPrefix(chatURL)
 
@@ -194,6 +207,7 @@ func waitForChatReady(ctx context.Context, chatURL string) error {
 			continue
 		}
 		if ready {
+			waitForLoad(ctx)
 			return chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond))
 		}
 		if time.Now().After(nextLoginCheck) {

@@ -1,264 +1,187 @@
 <div align="center">
-  <img src="docs/chatbang-pro-logo.png" alt="chatbang-pro logo" width="128" />
+  <img src="docs/chatbang-pro-logo.png" alt="" width="112" />
   <h1>chatbang-pro</h1>
+  <p><strong>ChatGPT in your terminal, with your own account. No API key.</strong></p>
   <p>
-    ChatGPT in the terminal.<br />
-    No API key. Drives the ChatGPT web app in Chromium, including custom GPTs and image generation.
+    <a href="https://github.com/KaraBala10/chatbang-pro/releases/latest"><img src="https://img.shields.io/github/v/release/KaraBala10/chatbang-pro?label=release" alt="Latest release" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-a3e635" alt="MIT license" /></a>
+    <img src="https://img.shields.io/badge/platform-Linux%20amd64-111827" alt="Linux amd64" />
   </p>
   <p>
-    <a href="https://github.com/KaraBala10/chatbang-pro/releases/latest"><img src="https://img.shields.io/github/v/release/KaraBala10/chatbang-pro?style=for-the-badge&logo=github&label=latest%20release" alt="Latest release" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-a3e635?style=for-the-badge&logo=opensourceinitiative&logoColor=white" alt="MIT License" /></a>
-    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/changelog-Keep%20a%20Changelog-E05735?style=for-the-badge&logo=keepachangelog&logoColor=white" alt="Changelog" /></a>
-    <a href="https://semver.org/spec/v2.0.0.html"><img src="https://img.shields.io/badge/versioning-SemVer-3F9FD7?style=for-the-badge&logo=semver&logoColor=white" alt="Semantic Versioning" /></a>
-    <img src="https://img.shields.io/badge/platform-Linux-111827?style=for-the-badge&logo=linux&logoColor=white" alt="Linux" />
+    <a href="#install">Install</a> ·
+    <a href="#usage">Usage</a> ·
+    <a href="#scripts">Scripts</a> ·
+    <a href="#settings">Settings</a> ·
+    <a href="#troubleshooting">Troubleshooting</a> ·
+    <a href="CHANGELOG.md">Changelog</a>
   </p>
+  <img src="docs/demo.gif" alt="A question asked with chatbang-pro -m; the answer, with a table and a Go example, is typed out in the terminal" width="720" />
 </div>
 
----
+chatbang-pro runs the ChatGPT website in a local browser that you do not see, and brings the conversation to your terminal.
 
-## Table of contents
-
-- [Features](#features)
-- [Install](#install)
-- [Setup](#setup)
-- [Usage](#usage)
-- [Output](#output)
-- [How it works](#how-it-works)
-- [Config](#config)
-- [Limits](#limits)
-- [Versions](#versions)
-- [License](#license)
-- [Build from source](#build-from-source)
-
-## Features
-
-- **Terminal ChatGPT** — interactive chat at `>`, or one prompt with `-m` and exit
-- **No API key** — uses your ChatGPT account in a local Chromium-based browser
-- **Custom GPTs** — `-g` / `--gpt` with a full URL, `/g/g-...` path, or `g-...` id
-- **Temporary chat** — `--temp` (also works with `--gpt`)
-- **Image generation** — waits for ChatGPT's image widget, saves files under `~/chatbang/images`, and prints `[image] path` in the reply
-- **File attachments** — code-interpreter files (`.py`, `.txt`, …) are saved under `~/chatbang/files` and printed as `[file] path`
-- **Live replies** — read the answer on the terminal while it is being written
-- **Markdown replies** — TTY sessions render markdown; pipes keep raw markdown for scripts
-- **Reply block** — every answer is wrapped in `<<<chatbang-pro` … `>>>` so it is easy to parse
-- **Conversation URL** — after the first reply, stderr prints `Conversation: https://chatgpt.com/c/…`; follow-ups stay on that thread
-- **Session import** — `--config` copies a ChatGPT login from installed Chrome, Chromium, Edge, Brave, or Firefox, or you log in once in a visible window
-- **Headless or visible** — default is background browser; `--no-headless` shows the window
-- **Unicode / RTL** — Arabic and other scripts work in the composer
-- **Ctrl+C** — while a reply is generating, stops ChatGPT and prints what was written so far; the browser stays open
+- **Live, formatted replies** with tables and colored code, typed out as ChatGPT writes them
+- **Files and images** in both directions: attach your own, and get generated ones saved to disk
+- **Made for pipes**: feed it logs or code, and read back plain markdown
+- **Your ChatGPT, as it is**: custom GPTs, temporary chats, and image generation, in any interface language
 
 ## Install
 
-Download a ready binary from the latest GitHub Release. You do not need Go, and you do not need to clone this repository.
+You need Linux on amd64, a ChatGPT account, and a Chromium-based browser (Chromium, Chrome, Edge, Brave, Vivaldi, …).
 
-**[Latest release](https://github.com/KaraBala10/chatbang-pro/releases/latest)**
+**1. Get a browser**, if you have none of these:
 
-On that page, under **Assets**, download `chatbang-pro.tar.gz`.
+| System | Command |
+| --- | --- |
+| Ubuntu | `sudo snap install chromium` |
+| Debian | `sudo apt install chromium` |
+| Fedora | `sudo dnf install chromium` |
+| Arch | `sudo pacman -S chromium` |
 
-### 1. Install a Chromium-based browser
-
-Chatbang Pro drives a local **Chromium-based** browser (Chromium, Google Chrome, Edge, Brave, Vivaldi, …). Install one if you do not have it yet:
-
-**Ubuntu / Debian (apt)**
-
-```bash
-sudo apt update
-sudo apt install -y chromium-browser
-# or Google Chrome from https://www.google.com/chrome/
-```
-
-**Ubuntu (Snap — common on fresh installs)**
+**2. Get chatbang-pro:**
 
 ```bash
-sudo snap install chromium
-```
-
-Snap Chromium cannot write under hidden paths such as `~/.config/...`. Chatbang uses `~/chatbang/profile_data` automatically when it detects Snap.
-
-**Fedora**
-
-```bash
-sudo dnf install -y chromium
-```
-
-**Arch Linux**
-
-```bash
-sudo pacman -S chromium
-```
-
-Check that a browser is found:
-
-```bash
-command -v chromium-browser || command -v chromium || command -v google-chrome-stable
-```
-
-If it lives outside `/usr/bin`, set `browser=/full/path` in `~/.config/chatbang/chatbang`.
-
-### 2. Install chatbang-pro
-
-```bash
-curl -fL https://github.com/KaraBala10/chatbang-pro/releases/latest/download/chatbang-pro.tar.gz | tar -xz
-chmod +x chatbang-pro
 mkdir -p ~/.local/bin
-mv chatbang-pro ~/.local/bin/chatbang-pro
+curl -fL https://github.com/KaraBala10/chatbang-pro/releases/latest/download/chatbang-pro.tar.gz | tar -xz -C ~/.local/bin
 ```
 
-Make sure `~/.local/bin` is on your `PATH`. Then run setup once:
+If the command is not found afterwards, add `~/.local/bin` to your `PATH`.
+
+**3. Log in once:**
 
 ```bash
 chatbang-pro --config
 ```
 
-You need a ChatGPT login in that browser profile (import from another browser or sign in during `--config`).
+Pick a browser where you are already logged in to ChatGPT to copy that login, or log in by hand in the window that opens. Then press Enter.
 
-## Setup
-
-`--config` lists browsers with saved profiles. Pick one that is already logged in to ChatGPT to import that session, or log in in the visible window and press Enter.
-
-Optional config at `$HOME/.config/chatbang/chatbang`:
-
-```
-browser=/usr/bin/google-chrome
-headless=true
-profile=/home/you/.config/chatbang/profile_data
-```
-
-| Key | Description |
-| --- | --- |
-| `browser` | Path to the Chromium-based executable |
-| `headless` | `true` (default) hides the browser; `false` shows it |
-| `profile` | Chromium user-data dir. Default is `~/.config/chatbang/profile_data`. Snap Chromium cannot use a hidden path; it uses `~/chatbang/profile_data` instead |
-| `keepalive` | How long the browser stays open after a `-m` command, e.g. `30m`. Default `10m`; `off` closes it every time |
-
-`--headless` and `--no-headless` override `headless` for that run only.
+To update, repeat step 2.
 
 ## Usage
 
-```bash
-chatbang-pro --help
-```
+### Chat
 
 ```bash
 chatbang-pro
-chatbang-pro --no-headless
-chatbang-pro --config
-chatbang-pro -m "What is 2+2?"
-chatbang-pro -g g-XXXX
-chatbang-pro --gpt https://chatgpt.com/g/g-xxxx --temp
 ```
 
-Type a prompt at `>`. Empty lines are ignored. While a reply is generating, **Ctrl+C** stops ChatGPT and prints what was written so far. Type `exit` or `quit` to leave.
+Type at the `>` prompt; follow-up questions stay in the same conversation. **Ctrl+C** stops a reply and keeps what was written so far. `exit` leaves.
 
-| Flag | Description |
-| --- | --- |
-| `-h`, `--help` | Show help |
-| `--config` | Import a ChatGPT session from another browser, or log in in a visible window |
-| `--headless` | Run the browser in the background |
-| `--no-headless` | Show the browser window |
-| `--temporary-chat`, `--temp` | Temporary chat ([chatgpt.com/?temporary-chat=true](https://chatgpt.com/?temporary-chat=true)); works with `--gpt` |
-| `--gpt`, `--custom-gpt`, `-g` | Custom GPT: full URL, `/g/g-...` path, or `g-...` id |
-| `--message`, `-m` | Send one prompt, print the reply, and exit |
-| `--file`, `-f` | Attach a file or image to the `-m` question; repeat it for more |
-| `--doctor` | Check that everything works, and say what to fix if not |
-| `--stop` | Close the background browser that `-m` keeps open |
-| `--instances` | Print how many chatbang-pro instances are currently running |
+Attach a file by writing `@` before its path:
 
-### Files, images, and piped text
+```text
+> summarize @notes.txt
+> what is in @"my photo.png"?
+```
+
+### One question
 
 ```bash
+chatbang-pro -m "What is 2+2?"
 chatbang-pro -m "What is in this picture?" -f photo.png
-chatbang-pro -m "Compare these" -f old.csv -f new.csv
+chatbang-pro -m "Compare these two" -f old.csv -f new.csv
 cat error.log | chatbang-pro -m "What is wrong here?"
 ```
 
-In an interactive chat, write `@` and the path: `summarize @notes.txt`, or `@"my photo.png"` when the name has spaces. Only files that exist are attached.
+Each `-m` question starts a new chat. The first one also starts the browser, which then stays open in the background so that the next ones are faster. It closes after 10 minutes without use, or right away with `chatbang-pro --stop`.
 
-`-m` reads whatever is piped into it. Text over 30,000 bytes is attached as a file. In a shell loop that reads lines, add `< /dev/null` so that `-m` does not consume them.
+### Images and files from ChatGPT
 
-### When something does not work
+```bash
+chatbang-pro -m "Generate an image of a lighthouse at night"
+chatbang-pro -m "Make this logo blue" -f logo.png
+```
+
+Pictures are saved in `~/chatbang/images`, and files that ChatGPT creates in `~/chatbang/files`. The reply shows where.
+
+### Custom GPTs and temporary chats
+
+```bash
+chatbang-pro -g https://chatgpt.com/g/g-xxxx
+chatbang-pro --temp
+```
+
+`-g` also takes a `g-…` id. The two can be combined.
+
+### All options
+
+| Option | What it does |
+| --- | --- |
+| `-m`, `--message` | Ask one question, print the reply, and exit |
+| `-f`, `--file` | Attach a file or image to the `-m` question; repeat for more |
+| `-g`, `--gpt` | Chat with a custom GPT |
+| `--temp` | Use a temporary chat, which is not saved to your history |
+| `--config` | Set up or renew the login |
+| `--doctor` | Check that everything works, and say what to fix if not |
+| `--stop` | Close the background browser |
+| `--instances` | Show how many chatbang-pro sessions are running |
+| `--no-headless` | Show the browser window |
+| `--headless` | Hide it, if the settings say otherwise |
+| `-h`, `--help` | Show help |
+
+## Scripts
+
+The reply goes to stdout between two marker lines. Everything else, such as `[Thinking...]` and the link to the conversation, goes to stderr.
+
+```text
+<<<chatbang-pro
+Here is your picture.
+[image] /home/you/chatbang/images/20261224-153455-e640168b.png
+>>>
+```
+
+When stdout is not a terminal, the reply is plain markdown and arrives in one piece. To get only the text:
+
+```bash
+chatbang-pro -m "Write a haiku about rivers" 2>/dev/null | sed '1d;$d'
+```
+
+- The exit status is 0 on success, 1 when something failed, and 2 for wrong options.
+- Saved files are listed as `[image] path` and `[file] path`.
+- `-m` reads piped input. In a loop such as `while read`, add `< /dev/null` so that it does not consume the lines.
+- Piped text over 30,000 bytes is attached as a file, which counts toward ChatGPT's upload limit.
+- Commands can run at the same time; each one beyond the first starts a browser of its own, up to nine in total.
+
+## Settings
+
+Optional, in `~/.config/chatbang/chatbang`:
+
+```ini
+browser=/usr/bin/chromium-browser
+headless=true
+keepalive=10m
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `browser` | Which browser to use. Found automatically when missing |
+| `headless` | `false` shows the browser window |
+| `keepalive` | How long the browser stays open after a `-m` question, such as `30m`. `off` closes it every time |
+| `profile` | Where the browser keeps your login: `~/.config/chatbang/profile_data`, or `~/chatbang/profile_data` with Snap Chromium, which cannot use hidden directories |
+
+The profile directory holds your ChatGPT login. Keep it private.
+
+## Troubleshooting
 
 ```bash
 chatbang-pro --doctor
 ```
 
-It checks the browser, the profile, the login, and ChatGPT's page, then sends one short message in a temporary chat. Each problem comes with what to do about it.
+It checks the browser, the login, and ChatGPT's page, sends one short message in a temporary chat, and tells you how to fix what is broken.
 
-### Faster `-m` commands
-
-The first `-m` command starts a headless browser and leaves it running in the background, so the next ones skip browser start and page load. Each command still gets a new chat. The browser uses memory while it is open; it closes itself after 10 minutes without use, or right away with `chatbang-pro --stop`.
-
-A command that comes while another one is being answered starts a browser of its own. `--no-headless` never uses the background browser.
-
-## Output
-
-stdout is only the reply block:
-
-```text
-<<<chatbang-pro
-Hello! How can I help?
-[image] /home/you/chatbang/images/20260902-153455-e640168b.png
-[file] /home/you/chatbang/files/20260903-171023-07219cd9-hello_world.py
->>>
-```
-
-On a TTY, the text inside the block is rendered as terminal markdown and is typed out while ChatGPT writes it, already formatted. A code block or paragraph taller than the window shows its last lines until it is complete, then in full. When stdout is a pipe, the block keeps the raw markdown so scripts can parse it. `[image]` and `[file]` lines stay as-is and are not run through the markdown renderer.
-
-| Stream | Content |
+| Problem | What to do |
 | --- | --- |
-| stdout | Reply block (`<<<chatbang-pro` … `>>>`) |
-| stderr | Status (`[Thinking...]`, `[Generating image...]`, `Saved image:`, `Saved file:`, `Conversation:`) |
+| "ChatGPT is not logged in" | Run `chatbang-pro --config` |
+| ChatGPT asks to confirm you are human | Run `chatbang-pro --no-headless` and confirm it in the window |
+| It worked before and now nothing is found on the page | ChatGPT may have changed its page. Update chatbang-pro, and look for a fix in the [latest release](https://github.com/KaraBala10/chatbang-pro/releases/latest) |
 
-`Conversation: https://chatgpt.com/c/…` is printed on stderr after the first reply. Generated images go under `~/chatbang/images`; code-interpreter files go under `~/chatbang/files`.
+## Good to know
 
-## How it works
-
-Chatbang Pro automates a real Chromium tab with [chromedp](https://github.com/chromedp/chromedp). It does not call the OpenAI API.
-
-1. Opens [chatgpt.com](https://chatgpt.com) (or a custom GPT / temporary-chat URL) with a dedicated profile.
-2. Fills the composer and sends the prompt.
-3. Waits until streaming finishes, an image is ready, or ChatGPT shows an image-policy error.
-4. Reads the reply from the response the page receives, as it arrives. Falls back to ChatGPT's Copy action (without writing the OS clipboard) and then to the page itself.
-5. Prints the reply block. Image files are saved under `~/chatbang/images`; code-interpreter attachments under `~/chatbang/files`.
-
-Follow-up prompts stay on the same conversation. The page is not reloaded on every turn.
-
-## Config
-
-| Path | Purpose |
-| --- | --- |
-| `~/.config/chatbang/chatbang` | Browser path, headless flag, profile dir, keepalive |
-| `~/.config/chatbang/profile_data` | Default Chromium user-data dir |
-| `~/chatbang/profile_data` | Profile dir used with Snap Chromium |
-| `~/chatbang/images` | Saved generated images |
-| `~/chatbang/files` | Saved code-interpreter attachments |
-| `~/chatbang/uploads` | Files being attached; removed after each question |
-
-## Limits
-
-- Unofficial automation of chatgpt.com. OpenAI can change the page, throttle, or block it.
-- Needs a local Chromium-based browser and a ChatGPT account. There is no official API.
-- Snap Chromium cannot keep its profile under a hidden directory such as `~/.config/...`.
-
-## Versions
-
-This project follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html). User-facing changes are listed in [`CHANGELOG.md`](CHANGELOG.md).
-
-| Resource | Link |
-| --- | --- |
-| Latest release | [releases/latest](https://github.com/KaraBala10/chatbang-pro/releases/latest) |
-| All releases | [releases](https://github.com/KaraBala10/chatbang-pro/releases) |
-| Changelog | [CHANGELOG.md](CHANGELOG.md) |
-| License | [LICENSE](LICENSE) (MIT) |
-| Upstream | [ahmedhosssam/chatbang](https://github.com/ahmedhosssam/chatbang) |
-
-## License
-
-[MIT](LICENSE) © 2025 Ahmed Hossam, 2026 [KaraBala](https://github.com/KaraBala10)
+- This is an unofficial tool that automates chatgpt.com. It is not made or supported by OpenAI, which can change or block it at any time. Check that your use fits [OpenAI's terms](https://openai.com/policies/).
+- The limits of your ChatGPT plan apply, including those for uploads and images.
+- Questions and attachments go to ChatGPT, as they do on the website.
 
 ## Build from source
-
-Only needed if you are changing the code. Users should install from the [latest release](https://github.com/KaraBala10/chatbang-pro/releases/latest).
 
 Requires [Go 1.26+](https://go.dev/dl/).
 
@@ -268,4 +191,8 @@ cd chatbang-pro
 ./build.sh
 ```
 
-`./build.sh` installs to `~/.local/bin/chatbang-pro`. Set `SYSTEM_INSTALL=1` to also copy into `/usr/bin`. Set `SKIP_INSTALL=1` to build in the repo only.
+This installs to `~/.local/bin`. Use `SKIP_INSTALL=1 ./build.sh` to only build.
+
+## License
+
+[MIT](LICENSE) © 2025 Ahmed Hossam, 2026 [KaraBala](https://github.com/KaraBala10). Based on [chatbang](https://github.com/ahmedhosssam/chatbang).

@@ -4,6 +4,8 @@ import "time"
 
 const (
 	navTimeout             = 60 * time.Second
+	loadGrace              = 5 * time.Second
+	openTimeout            = 75 * time.Second
 	pollIntervalActive     = 200 * time.Millisecond
 	pollIntervalDone       = 100 * time.Millisecond
 	stablePollsDefault     = 3

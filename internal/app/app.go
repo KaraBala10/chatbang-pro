@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/fatih/color"
 	"golang.org/x/term"
 
 	"github.com/KaraBala10/chatbang-pro/internal/background"
@@ -32,6 +33,9 @@ func Run(version string, args []string) int {
 		return 1
 	}
 
+	if os.Getenv("NO_COLOR") != "" { // https://no-color.org
+		color.NoColor = true
+	}
 	paths := config.PathsForHome(usr.HomeDir)
 
 	opts := cli.Parse(args, true)

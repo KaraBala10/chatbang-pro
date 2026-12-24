@@ -4,6 +4,20 @@ All notable changes to Chatbang Pro are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.1] - 2026-12-24
+
+**Chatbang Pro — colors for `-m`, and a new README**
+
+### Fixed
+
+- `-m` commands waiting forever after one part of ChatGPT's page failed to load, as happens on slow connections
+- Code and quotes shown without colors by `-m` on a terminal
+- `NO_COLOR` is respected
+
+### Changed
+
+- README rewritten, with a recording of the tool and a troubleshooting section
+
 ## [1.6.0] - 2026-12-24
 
 **Chatbang Pro — works with ChatGPT's new page, live replies, attachments, and faster `-m`**

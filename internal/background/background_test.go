@@ -9,11 +9,14 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/fatih/color"
 )
 
 type fakeChat struct {
 	mu          sync.Mutex
 	opened      []string
+	openErr     error
 	closed      int
 	started     chan struct{}
 	interrupted chan struct{}
@@ -27,7 +30,7 @@ func (c *fakeChat) Open(url string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.opened = append(c.opened, url)
-	return nil
+	return c.openErr
 }
 
 func (c *fakeChat) RunTurn(prompt string, _ []string) error {
@@ -38,6 +41,10 @@ func (c *fakeChat) RunTurn(prompt string, _ []string) error {
 		c.started <- struct{}{}
 		<-c.interrupted
 		fmt.Print("partial")
+		return nil
+	}
+	if prompt == "color?" {
+		fmt.Print(!color.NoColor)
 		return nil
 	}
 	fmt.Print("reply to " + prompt)
@@ -144,6 +151,19 @@ func TestTurnsShareOneBrowser(t *testing.T) {
 	}
 }
 
+func TestColorFollowsTheCommand(t *testing.T) {
+	h := start(t, time.Minute)
+	for _, plain := range []bool{true, false} {
+		req := turnOf("u", "color?")
+		req.NoColor = plain
+		if _, out, _ := h.ask(req); out != fmt.Sprint(!plain) {
+			t.Fatalf("NoColor=%v: colors %s", plain, out)
+		}
+	}
+	_, _ = Stop(h.dir)
+	h.waitEnd()
+}
+
 func TestBusyAndInterrupt(t *testing.T) {
 	h := start(t, time.Minute)
 	conn, err := dial(h.dir)
@@ -207,6 +227,21 @@ func TestClaimWhilePageLoads(t *testing.T) {
 	}
 	_, _ = Stop(h.dir)
 	h.waitEnd()
+}
+
+func TestPageThatDoesNotLoadIsNotKept(t *testing.T) {
+	h := start(t, time.Minute)
+	h.chat.openErr = errors.New("timed out")
+	for range 2 { // the second command must get a new browser, not the broken page
+		if a, out, _ := h.ask(turnOf("u", "one")); a != "0" || out != "reply to one" {
+			t.Fatalf("answer %q stdout %q", a, out)
+		}
+	}
+	_, _ = Stop(h.dir)
+	h.waitEnd()
+	if h.made != 2 || h.chat.closed != 2 {
+		t.Fatalf("browsers started %d, closed %d", h.made, h.chat.closed)
+	}
 }
 
 func TestKilledCommandStopsReply(t *testing.T) {

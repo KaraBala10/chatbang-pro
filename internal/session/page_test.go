@@ -181,6 +181,25 @@ func TestLiveKeyedLayout(t *testing.T) {
 		return st
 	}
 
+	// A picture that never loads must not keep the page from being used.
+	hang := make(chan struct{})
+	stuck := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/never.png" {
+			<-hang
+			return
+		}
+		_, _ = w.Write([]byte(`<body><img src="/never.png">` + composer(voice)))
+	}))
+	defer stuck.Close()
+	defer close(hang)
+	begun := time.Now()
+	if err := chromedp.Run(ctx, goTo(stuck.URL)); err != nil {
+		t.Error(err)
+	}
+	if err := waitForChatReady(ctx, stuck.URL); err != nil || time.Since(begun) > loadGrace+4*time.Second {
+		t.Errorf("page with a stuck picture: %v after %s", err, time.Since(begun))
+	}
+
 	if st := open("/busy"); !st.Generating || st.ImageGenerating || composerAcceptsPrompt(ctx) {
 		t.Errorf("busy = %+v", st)
 	}
