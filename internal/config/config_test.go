@@ -144,6 +144,7 @@ func TestFormat(t *testing.T) {
 		Browser:  "/usr/bin/chromium-browser",
 		Headless: true,
 		Profile:  "/home/me/chatbang/profile_data", KeepAlive: DefaultKeepAlive,
+		History: true,
 	})
 	want := "browser=/usr/bin/chromium-browser\nheadless=true\nprofile=/home/me/chatbang/profile_data\n"
 	if got != want {
@@ -162,5 +163,15 @@ func TestKeepAliveSetting(t *testing.T) {
 		if again := Parse(strings.NewReader(Format(s))); again.KeepAlive != want {
 			t.Fatalf("%q: lost on rewrite, got %v", in, again.KeepAlive)
 		}
+	}
+}
+
+func TestHistorySetting(t *testing.T) {
+	if !Parse(strings.NewReader("")).History {
+		t.Fatal("history should be on by default")
+	}
+	off := Parse(strings.NewReader("history=off"))
+	if off.History || Parse(strings.NewReader(Format(off))).History {
+		t.Fatal("history=off was lost")
 	}
 }

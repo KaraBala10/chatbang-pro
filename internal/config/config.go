@@ -44,6 +44,8 @@ type Settings struct {
 	// KeepAlive is how long the browser stays open after a -m command; 0 turns
 	// that off.
 	KeepAlive time.Duration
+	// History keeps the questions of interactive chats for the arrow keys.
+	History bool
 }
 
 // DefaultKeepAlive is used when the config file does not set keepalive.
@@ -209,6 +211,9 @@ func Format(s Settings) string {
 	if s.KeepAlive != DefaultKeepAlive {
 		b.WriteString("keepalive=" + s.KeepAlive.String() + "\n")
 	}
+	if !s.History {
+		b.WriteString("history=off\n")
+	}
 	return b.String()
 }
 
@@ -225,7 +230,7 @@ func parseBool(value string) (bool, bool) {
 
 // Parse reads browser, headless, and profile settings from a config file reader.
 func Parse(r io.Reader) Settings {
-	s := Settings{Headless: true, KeepAlive: DefaultKeepAlive}
+	s := Settings{Headless: true, KeepAlive: DefaultKeepAlive, History: true}
 
 	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
@@ -248,6 +253,10 @@ func Parse(r io.Reader) Settings {
 			}
 		case "profile":
 			s.Profile = value
+		case "history":
+			if parsed, ok := parseBool(value); ok {
+				s.History = parsed
+			}
 		case "keepalive":
 			if on, ok := parseBool(value); ok && !on {
 				s.KeepAlive = 0

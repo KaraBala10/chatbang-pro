@@ -4,6 +4,20 @@ All notable changes to Chatbang Pro are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.7.0] - 2026-12-24
+
+**Chatbang Pro — a proper editor for chats**
+
+### Added
+
+- **Editing in chats** — move with the arrow keys, by word, or to the start and end, and correct a question anywhere in it
+- **Earlier questions** — the up arrow brings them back, also from earlier sessions; `history=off` in the settings keeps none, and temporary chats never save any
+- **Questions with several lines** — a pasted text is one question instead of one per line; Alt+Enter, Ctrl+J, or `\` before Enter starts a new line
+
+### Fixed
+
+- When the output of a chat goes to a file, what you type no longer ends up in it
+
 ## [1.6.2] - 2026-12-24
 
 **Chatbang Pro — temporary chats stay temporary**

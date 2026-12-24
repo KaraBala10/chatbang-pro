@@ -1,3 +1,4 @@
+// Package prompt reads questions in an interactive chat.
 package prompt
 
 import (
@@ -8,15 +9,17 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"unicode"
-	"unicode/utf8"
+	"time"
 
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
 const (
-	prefix      = "> "
-	placeholder = "Ask anything… (type exit to quit)"
+	pasteOn  = "\x1b[?2004h"
+	pasteOff = "\x1b[?2004l"
+
+	escapeWait = 50 * time.Millisecond
 )
 
 var (
@@ -47,162 +50,73 @@ func RestoreTerminal() {
 	rawMu.Lock()
 	defer rawMu.Unlock()
 	if rawState != nil {
+		fmt.Fprint(screen(), pasteOff)
 		_ = term.Restore(int(os.Stdin.Fd()), rawState)
 		rawState = nil
 	}
 }
 
-// escapeFilter drops terminal escape sequences (arrow keys, Home, Delete, …).
-type escapeFilter int
-
-const (
-	escNone escapeFilter = iota
-	escStart
-	escCSI
-	escSS3
-)
-
-// skip reports whether r is part of an escape sequence.
-func (e *escapeFilter) skip(r rune) bool {
-	switch *e {
-	case escStart:
-		switch r {
-		case '[':
-			*e = escCSI
-			return true
-		case 'O':
-			*e = escSS3
-			return true
-		}
-		*e = escNone
-	case escCSI:
-		if r >= 0x40 && r <= 0x7e {
-			*e = escNone
-		}
-		return true
-	case escSS3:
-		*e = escNone
-		return true
+// screen is where the question is edited: not in the output when that goes to a
+// file or another program.
+func screen() *os.File {
+	if term.IsTerminal(int(os.Stdout.Fd())) {
+		return os.Stdout
 	}
-	if r == 27 {
-		*e = escStart
-		return true
-	}
-	return false
+	return os.Stderr
 }
 
-func readRuneFromStdin() (rune, error) {
-	buf := make([]byte, 0, utf8.UTFMax)
-	for {
-		var b [1]byte
-		n, err := os.Stdin.Read(b[:])
-		if n == 0 {
-			if err != nil {
-				return 0, err
-			}
-			return 0, io.EOF
-		}
-		buf = append(buf, b[0])
-		r, size := utf8.DecodeRune(buf)
-		if r == utf8.RuneError && size == 1 && len(buf) < utf8.UTFMax {
-			continue
-		}
-		return r, nil
+func screenSize() (width, height int) {
+	width, height, err := term.GetSize(int(screen().Fd()))
+	if err != nil || width <= 0 || height <= 0 {
+		return 80, 24
 	}
+	return width, height
 }
 
-// ReadLine reads one interactive prompt line from stdin.
-func ReadLine() (string, error) {
+// stdinReady reports whether input is waiting, or arrives within escapeWait.
+func stdinReady(wait bool) bool {
+	timeout := 0
+	if wait {
+		timeout = int(escapeWait.Milliseconds())
+	}
+	fds := []unix.PollFd{{Fd: int32(os.Stdin.Fd()), Events: unix.POLLIN}}
+	n, err := unix.Poll(fds, timeout)
+	return err == nil && n > 0
+}
+
+// ReadLine reads one question from stdin.
+func ReadLine(history *History) (string, error) {
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
 		return readPlainLine()
 	}
-
-	oldState, err := term.MakeRaw(fd)
+	state, err := term.MakeRaw(fd)
 	if err != nil {
-		fmt.Print(prefix)
+		fmt.Fprint(screen(), prefix)
 		return readPlainLine()
 	}
 	rawMu.Lock()
-	rawState = oldState
+	rawState = state
 	rawMu.Unlock()
 	defer RestoreTerminal()
 
-	fmt.Print(prefix)
-	fmt.Print("\x1b[2m" + placeholder + "\x1b[0m")
-
-	var line []rune
-	placeholderVisible := true
-	var esc escapeFilter
-
-	redraw := func() {
-		fmt.Print("\r" + prefix + "\x1b[K")
-		fmt.Print(string(line))
-	}
-
-	for {
-		r, err := readRuneFromStdin()
-		if err != nil {
-			fmt.Println()
-			return "", err
-		}
-		if esc.skip(r) {
-			continue
-		}
-
-		switch r {
-		case '\r', '\n':
-			fmt.Print("\r\n")
-			return string(line), nil
-		case 4: // Ctrl+D
-			fmt.Print("\r\n")
-			return "", io.EOF
-		case 3: // Ctrl+C
-			fmt.Print("\r\x1b[K")
-			fmt.Println("Type exit or quit to leave.")
-			line = line[:0]
-			placeholderVisible = true
-			fmt.Print(prefix)
-			fmt.Print("\x1b[2m" + placeholder + "\x1b[0m")
-			continue
-		case 127, 8:
-			if len(line) > 0 {
-				line = line[:len(line)-1]
-				if len(line) == 0 {
-					placeholderVisible = true
-					fmt.Print("\r" + prefix + "\x1b[K\x1b[2m" + placeholder + "\x1b[0m")
-				} else {
-					redraw()
-				}
-			}
-		case unicode.ReplacementChar:
-			continue
-		default:
-			if !unicode.IsPrint(r) {
-				continue
-			}
-			if placeholderVisible {
-				placeholderVisible = false
-				fmt.Print("\r" + prefix + "\x1b[K")
-			}
-			line = append(line, r)
-			fmt.Print(string(r))
-		}
-	}
+	fmt.Fprint(screen(), pasteOn)
+	e := newEditor(&keyReader{in: os.Stdin, ready: stdinReady}, screen(), screenSize, history.entries)
+	e.notice = "Type exit or quit to leave."
+	return e.read()
 }
 
-// Loop reads prompts until EOF, an exit command, or an error from onPrompt.
-// Empty lines are skipped.
-func Loop(isExit func(string) bool, onPrompt func(string) error) error {
+// Loop reads questions until EOF, an exit command, or an error from onPrompt.
+// Empty ones are skipped.
+func Loop(history *History, isExit func(string) bool, onPrompt func(string) error) error {
 	for {
-		line, err := ReadLine()
+		line, err := ReadLine(history)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			return fmt.Errorf("prompt: %w", err)
 		}
-
 		prompt := strings.TrimSpace(line)
 		if prompt == "" {
 			continue
@@ -210,6 +124,7 @@ func Loop(isExit func(string) bool, onPrompt func(string) error) error {
 		if isExit(prompt) {
 			return nil
 		}
+		history.Add(prompt)
 		if err := onPrompt(prompt); err != nil {
 			return err
 		}

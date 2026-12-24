@@ -67,6 +67,17 @@ chatbang-pro
 
 Type at the `>` prompt; follow-up questions stay in the same conversation. **Ctrl+C** stops a reply and keeps what was written so far. `exit` leaves.
 
+| Key | What it does |
+| --- | --- |
+| ↑ ↓ | Earlier questions; inside a longer question, move between its lines |
+| ← →, Ctrl+← →, Home, End | Move by character, by word, to the start or end |
+| Alt+Enter, Ctrl+J, or `\` before Enter | Start a new line |
+| Ctrl+W, Ctrl+U, Ctrl+K | Delete the word before the cursor, or up to the start or end of the line |
+| Ctrl+C | Clear the question |
+| Ctrl+D | Leave, when the line is empty |
+
+Pasted text stays one question, however many lines it has.
+
 Attach a file by writing `@` before its path:
 
 ```text
@@ -157,6 +168,7 @@ keepalive=10m
 | `browser` | Which browser to use. Found automatically when missing |
 | `headless` | `false` shows the browser window |
 | `keepalive` | How long the browser stays open after a `-m` question, such as `30m`. `off` closes it every time |
+| `history` | `off` stops keeping your questions for the ↑ key in `~/.config/chatbang/history`. Questions from temporary chats are never saved |
 | `profile` | Where the browser keeps your login: `~/.config/chatbang/profile_data`, or `~/chatbang/profile_data` with Snap Chromium, which cannot use hidden directories |
 
 The profile directory holds your ChatGPT login. Keep it private.

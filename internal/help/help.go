@@ -59,6 +59,7 @@ profile=/home/you/chatbang/profile_data
 | `+"`browser`"+` | Path to your Chromium-based browser executable |
 | `+"`headless`"+` | `+"`true`"+` (default) hides the browser; `+"`false`"+` shows it |
 | `+"`profile`"+` | Chromium user-data dir (Snap Chromium needs a non-hidden path such as `+"`~/chatbang/profile_data`"+`) |
+| `+"`history`"+` | `+"`off`"+` stops keeping questions for the up arrow (temporary chats never save them) |
 | `+"`keepalive`"+` | How long the browser stays open after `+"`-m`"+` (default `+"`10m`"+`, `+"`off`"+` to disable) |
 
 CLI flags override `+"`headless`"+` for that run only.
@@ -83,6 +84,7 @@ chatbang-pro --instances              # how many instances are running
 
 ## Tips
 
+- In a chat, the up arrow brings back earlier questions. Alt+Enter starts a new line, and pasted text stays one question.
 - You can run several chatbang-pro sessions at once; each extra session gets its own browser profile slot.
 - Ctrl+C while a reply is generating stops ChatGPT and prints the partial reply.
 `, chaturl.TempURL, configPath)

@@ -114,6 +114,7 @@ func Run(version string, args []string) int {
 			Headless:  settings.Headless,
 			Profile:   profile,
 			KeepAlive: settings.KeepAlive,
+			History:   settings.History,
 		})); err != nil {
 			fmt.Fprintln(os.Stderr, "Error writing config file:", err)
 			return 1
@@ -235,7 +236,11 @@ func Run(version string, args []string) int {
 	}
 
 	fmt.Fprintln(os.Stderr, "Ready — start chatting below.")
-	err = prompt.Loop(cli.IsExitCommand, func(text string) error {
+	historyFile := filepath.Join(paths.Dir, "history")
+	if !settings.History || chaturl.IsTemporary(chatTarget) {
+		historyFile = "" // remember questions only until exit
+	}
+	err = prompt.Loop(prompt.OpenHistory(historyFile), cli.IsExitCommand, func(text string) error {
 		var files []string
 		if term.IsTerminal(int(os.Stdin.Fd())) { // only for what a person typed
 			text, files = input.Mentions(text)
