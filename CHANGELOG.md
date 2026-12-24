@@ -4,6 +4,15 @@ All notable changes to Chatbang Pro are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.2] - 2026-12-24
+
+**Chatbang Pro — temporary chats stay temporary**
+
+### Fixed
+
+- Temporary chats no longer print a conversation link; ChatGPT does not open it again
+- A question in a temporary chat could be sent again in a regular, saved chat when the message box got stuck
+
 ## [1.6.1] - 2026-12-24
 
 **Chatbang Pro — colors for `-m`, and a new README**

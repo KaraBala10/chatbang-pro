@@ -553,11 +553,12 @@ func (s *Session) afterStop() {
 }
 
 func (s *Session) announceConversationURL() {
-	if s.shownChat {
+	// A temporary chat has an address too, but it cannot be opened again.
+	if s.shownChat || chaturl.IsTemporary(s.chatURL) {
 		return
 	}
 	link := s.conversationURL()
-	if link == "" && !chaturl.IsTemporary(s.chatURL) {
+	if link == "" {
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) && link == "" {
 			time.Sleep(100 * time.Millisecond)
@@ -677,6 +678,10 @@ func (s *Session) ensureComposerReady() error {
 }
 
 func (s *Session) reloadConversation() error {
+	if chaturl.IsTemporary(s.chatURL) {
+		// ChatGPT would open a regular chat instead and save the question there.
+		return fmt.Errorf("a temporary chat cannot be reloaded")
+	}
 	target := s.conversationTarget()
 	if target == "" {
 		return fmt.Errorf("no conversation url")

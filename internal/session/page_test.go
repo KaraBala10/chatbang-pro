@@ -242,3 +242,16 @@ func TestLiveKeyedLayout(t *testing.T) {
 		t.Errorf("composer = %q err=%v", shown, err)
 	}
 }
+
+func TestTemporaryChatIsNeverReopened(t *testing.T) {
+	const id = "https://chatgpt.com/c/6b2d21cc-a5c0-83eb-a39b-772cf7394262"
+	s := &Session{chatURL: "https://chatgpt.com/?temporary-chat=true", convURL: id}
+	// Without a browser, going any further than the check would panic.
+	if err := s.reloadConversation(); err == nil {
+		t.Fatal("a temporary chat must not be reloaded as a regular one")
+	}
+	s.announceConversationURL()
+	if s.shownChat {
+		t.Fatal("link of a temporary chat was shown")
+	}
+}
