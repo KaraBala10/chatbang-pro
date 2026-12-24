@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -83,7 +84,7 @@ func customGPTActivateJS(gptPrefix string) (string, error) {
 		const p = location.pathname.replace(/\/$/, '');
 		if (!p || p === '/') return false;
 		if (p !== expected && !p.startsWith(expected + '/')) return false;
-		if (document.querySelector('#prompt-textarea')) return true;
+		if (`+jsComposerEl+`) return true;
 		if (p !== expected) return false;
 
 		const buttons = document.querySelectorAll('button, a[role="button"]');
@@ -114,6 +115,38 @@ func tryActivateCustomGPT(ctx context.Context, gptPrefix string) error {
 	return chromedp.Run(ctx, chromedp.Evaluate(clickJS, &done))
 }
 
+// ErrLoginRequired means the browser profile has no active ChatGPT login.
+var ErrLoginRequired = errors.New("ChatGPT is not logged in (the saved session is missing or expired); run chatbang-pro --config to log in again")
+
+// loginRequired reports whether ChatGPT is asking for a login instead of
+// showing the composer. It is false while the answer is unknown.
+func loginRequired(ctx context.Context) bool {
+	const js = `(async () => {
+		if (` + jsComposerEl + `) return false;
+		if (location.hostname === 'auth.openai.com' || /^\/auth\/(login|error)/.test(location.pathname)) return true;
+		if (document.readyState !== 'complete') return false;
+		try {
+			const r = await fetch('/api/auth/session', { credentials: 'include', signal: AbortSignal.timeout(5000) });
+			if (!r.ok || !(r.headers.get('content-type') || '').includes('json')) return false;
+			const d = await r.json();
+			return !(d && (d.accessToken || d.user));
+		} catch (e) { return false; }
+	})()`
+	var out bool
+	if err := chromedp.Run(ctx, chromedp.Evaluate(js, &out, awaitPromise)); err != nil {
+		return false
+	}
+	return out
+}
+
+// loggedIn asks ChatGPT whether the profile has an active login.
+func (s *Session) loggedIn() bool {
+	const js = `fetch('/api/auth/session', { credentials: 'include', signal: AbortSignal.timeout(8000) })
+		.then((r) => r.json()).then((d) => !!(d && d.accessToken)).catch(() => false)`
+	var ok bool
+	return chromedp.Run(s.ctx, chromedp.Evaluate(js, &ok, awaitPromise)) == nil && ok
+}
+
 func waitForChatReady(ctx context.Context, chatURL string) error {
 	gptPrefix := chaturl.CustomGPTPathPrefix(chatURL)
 
@@ -123,19 +156,24 @@ func waitForChatReady(ctx context.Context, chatURL string) error {
 	}
 	readyJS := fmt.Sprintf(`(() => {
 		if (document.title.includes('Just a moment')) return false;
-		if (!document.querySelector('#prompt-textarea')) return false;
+		if (!`+jsComposerEl+`) return false;
 		return %s;
 	})()`, pathCheckJS)
 
 	deadline := time.Now().Add(navTimeout)
 	nextNotice := time.Now().Add(8 * time.Second)
 	notifiedDialog := false
+	nextLoginCheck := time.Now().Add(loginCheckDelay)
+	loginMisses := 0
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if gptPrefix != "" {
 			if err := ensureCustomGPTPage(ctx, chatURL, gptPrefix); err != nil {
+				if loginRequired(ctx) {
+					return ErrLoginRequired
+				}
 				return err
 			}
 		}
@@ -148,10 +186,26 @@ func waitForChatReady(ctx context.Context, chatURL string) error {
 			chromedp.Evaluate(readyJS, &ready),
 		)
 		if err != nil {
-			return err
+			if ctx.Err() != nil {
+				return err
+			}
+			// The page is navigating (login redirect, custom GPT); look again.
+			time.Sleep(pollIntervalDone)
+			continue
 		}
 		if ready {
 			return chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond))
+		}
+		if time.Now().After(nextLoginCheck) {
+			// Ask twice so a page that is still loading is not mistaken for a logout.
+			if loginRequired(ctx) {
+				if loginMisses++; loginMisses >= 2 {
+					return ErrLoginRequired
+				}
+			} else {
+				loginMisses = 0
+			}
+			nextLoginCheck = time.Now().Add(loginCheckInterval)
 		}
 		if gptPrefix != "" {
 			if err := tryActivateCustomGPT(ctx, gptPrefix); err != nil {

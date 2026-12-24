@@ -17,6 +17,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/chromedp/chromedp"
 )
@@ -36,15 +38,13 @@ func isStaticImageURL(raw string) bool {
 	return false
 }
 
-func isLikelyGeneratedImage(raw, mime string) bool {
+func isLikelyGeneratedImage(raw string) bool {
 	if isStaticImageURL(raw) {
 		return false
 	}
-	if isGeneratedImageURL(raw) || strings.HasPrefix(raw, "blob:") {
-		return true
-	}
-	m := strings.ToLower(mime)
-	return strings.HasPrefix(m, "image/png") || strings.HasPrefix(m, "image/jpeg") || strings.HasPrefix(m, "image/webp") || strings.HasPrefix(m, "image/gif")
+	// Not by content type: the page also loads avatars and ad pictures. Nor blob:
+	// addresses, which include previews of files the user attached.
+	return isGeneratedImageURL(raw) && !strings.HasPrefix(raw, "blob:") && !strings.Contains(raw, "/process_upload")
 }
 
 func isGeneratedImageURL(raw string) bool {
@@ -70,7 +70,7 @@ func isGeneratedImageURL(raw string) bool {
 
 func fileIDFromPointer(p string) string {
 	p = strings.TrimSpace(p)
-	i := strings.LastIndex(p, "file-")
+	i := max(strings.LastIndex(p, "file-"), strings.LastIndex(p, "file_"))
 	if i < 0 {
 		return ""
 	}
@@ -79,7 +79,7 @@ func fileIDFromPointer(p string) string {
 		id = id[:j]
 	}
 	id = strings.TrimSuffix(id, "/")
-	if !strings.HasPrefix(id, "file-") {
+	if strings.HasPrefix(id, "file-service") {
 		return ""
 	}
 	return id
@@ -240,6 +240,7 @@ func visibleAssistantText(text string) string {
 		lines = lines[:len(lines)-1]
 	}
 	t = strings.TrimSpace(strings.Join(lines, "\n"))
+	t = strings.TrimSpace(copiedIndent.ReplaceAllString(t, ""))
 	t = stripImageGenJSON(t)
 	t = cleanImageGenFailureText(t)
 	if t == "" || isStatusChrome(t) {
@@ -250,6 +251,9 @@ func visibleAssistantText(text string) string {
 	}
 	return t
 }
+
+// copiedIndent is the encoded space ChatGPT's Copy puts in front of a line.
+var copiedIndent = regexp.MustCompile(`(?m)^&#x20;[ \t]*`)
 
 func stripImageGenJSON(text string) string {
 	t := strings.TrimSpace(text)
@@ -277,12 +281,15 @@ func foldQuotes(s string) string {
 }
 
 func cleanImageGenFailureText(s string) string {
-	t := foldQuotes(strings.TrimSpace(s))
+	t := strings.TrimSpace(s)
 	if t == "" || !isImageGenFailureText(t) {
 		return t
 	}
-	t = strings.Join(strings.Fields(t), " ")
 	t = strings.TrimSpace(imageWorkedForPrefix.ReplaceAllString(t, ""))
+	// Ordinary replies can mention "content policy" or "could not create" too;
+	// only the fixed apology is reshaped, everything else keeps its formatting.
+	original := t
+	t = strings.Join(strings.Fields(foldQuotes(t)), " ")
 	low := strings.ToLower(t)
 	cut := -1
 	for _, start := range []string{"we're so sorry", "we are so sorry", "we are sorry"} {
@@ -290,10 +297,10 @@ func cleanImageGenFailureText(s string) string {
 			cut = i
 		}
 	}
-	if cut > 0 {
-		t = strings.TrimSpace(t[cut:])
+	if cut < 0 || len(t)-cut > maxImageRefusalLen {
+		return original
 	}
-	return t
+	return strings.TrimSpace(t[cut:])
 }
 
 func stripLeadingReplyChrome(s string) string {
@@ -305,12 +312,23 @@ func stripLeadingReplyChrome(s string) string {
 			t = strings.TrimSpace(t[len("chatgpt said:"):])
 		case strings.HasPrefix(low, "stopping thinking"):
 			t = strings.TrimSpace(t[len("stopping thinking"):])
-		case strings.HasPrefix(low, "thinking"):
-			t = strings.TrimSpace(t[len("thinking"):])
+		case strings.HasPrefix(low, "thinking") && isThinkingLabel(t[len("thinking"):]):
+			t = strings.TrimSpace(strings.TrimLeft(t[len("thinking"):], ".…"))
 		default:
 			return t
 		}
 	}
+}
+
+// isThinkingLabel tells the "Thinking" status label from a reply that starts
+// with that word, given what follows it. The label sits on its own line or is
+// glued to the reply ("ThinkingHello").
+func isThinkingLabel(rest string) bool {
+	if rest == "" || strings.HasPrefix(rest, "...") || strings.HasPrefix(rest, "…") {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(rest)
+	return r == '\n' || r == '\r' || (unicode.IsLetter(r) && !unicode.IsLower(r))
 }
 
 func isStatusChrome(text string) bool {
@@ -376,11 +394,8 @@ func shouldCollectImages(text string, turn parsedTurn, baseline, after responseS
 
 func nudgeImageGeneration(ctx context.Context) {
 	const js = `(() => {
-		if (document.querySelector('[data-testid="stop-button"]')) return 'sent';
-		for (const el of document.querySelectorAll('button[aria-label]')) {
-			const a = (el.getAttribute('aria-label') || '').toLowerCase();
-			if (a.includes('stop streaming') || a.includes('stop generating')) return 'sent';
-		}
+		` + jsStopVisible + `
+		if (isStopVisible() || document.querySelector('[data-turn-key]')) return 'sent';
 		for (const el of document.querySelectorAll('button, [role="menuitem"]')) {
 			const t = ((el.getAttribute('aria-label') || '') + ' ' + (el.textContent || '')).replace(/\s+/g, ' ').trim().toLowerCase();
 			if (!t) continue;
@@ -444,22 +459,26 @@ func fetchFileDownloadURL(ctx context.Context, fileID string) string {
 		return ""
 	}
 	js := fmt.Sprintf(`(async () => {
+		%s
 		const id = %s;
-		try {
-			const r = await fetch("/backend-api/files/" + id, { credentials: "include" });
-			if (r.ok) {
+		const headers = await chatbangAuthHeaders();
+		for (const path of ["/backend-api/files/download/" + id, "/backend-api/files/" + id]) {
+			try {
+				const r = await fetch(path, { credentials: "include", headers });
+				if (!r.ok) continue;
 				const j = await r.json();
-				return j.download_url || j.downloadUrl || j.url || "";
-			}
-		} catch (e) {}
+				const url = j.download_url || j.downloadUrl || j.url || "";
+				if (url) return new URL(url, location.origin).href;
+			} catch (e) {}
+		}
 		try {
 			const r = await fetch("/backend-api/files/" + id + "/download", { credentials: "include", redirect: "follow" });
 			if (r.ok) return r.url || "";
 		} catch (e) {}
 		return "";
-	})()`, idJSON)
+	})()`, jsChatGPTAuth, idJSON)
 	var out string
-	_ = chromedp.Run(ctx, chromedp.Evaluate(js, &out))
+	_ = chromedp.Run(ctx, chromedp.Evaluate(js, &out, awaitPromise))
 	return out
 }
 
@@ -482,7 +501,7 @@ func fetchURLViaPage(ctx context.Context, rawURL string) []byte {
 		return btoa(bin);
 	})()`, uJSON)
 	var b64 string
-	if err := chromedp.Run(ctx, chromedp.Evaluate(js, &b64)); err != nil || b64 == "" {
+	if err := chromedp.Run(ctx, chromedp.Evaluate(js, &b64, awaitPromise)); err != nil || b64 == "" {
 		return nil
 	}
 	data, err := base64.StdEncoding.DecodeString(b64)

@@ -24,6 +24,7 @@ type responseStatus struct {
 	Tail            string `json:"tail"`
 	NodeCount       int    `json:"nodeCount"`
 	UserCount       int    `json:"userCount"`
+	Error           string `json:"error"`
 }
 
 func (s responseStatus) signature() string {
@@ -52,23 +53,26 @@ func evaluateResponseStatus(ctx context.Context) (responseStatus, error) {
 		` + jsReplyChrome + `
 		` + jsAssistantNodes + `
 		` + jsUserNodes + `
-		const userCount = userNodes.length;
+		const userCount = userTotal;
 		const stop = isStopVisible();
+		const failure = stop ? "" : turnError();
+		if (failure) return {error: failure, nodeCount: nodeTotal, userCount: userCount};
 		const streamingNode = document.querySelector('[data-is-streaming="true"]');
 		if (!nodes.length) {
 			const pendingRoot = document.body;
-			const pending = isImageGenPending(pendingRoot);
+			// The newer composer has image controls of its own; they are not a picture in progress.
+			const pending = !document.querySelector("[data-chatgpt-composer]") && isImageGenPending(pendingRoot);
 			const line = pending ? (imageGenStatusLine(pendingRoot) || "Generating image...") : "";
 			return {generating: stop || pending, imageGenerating: pending, imagePending: pending, lastImage: "", statusLine: line, nodeCount: 0, userCount: userCount, imageCount: 0};
 		}
 		const last = nodes[nodes.length - 1];
 		const root = imageRoot(last);
 		const imgs = imageSrcs(root);
-		const lastImage = imageKey(imgs[0] || "");
-		const finished = hasFinishedImage(root);
+		const finished = hasFinishedImage(root) && !(isKeyedTurn(root) && stop);
+		const lastImage = isKeyedTurn(root) ? (finished ? "turn:" + root.getAttribute("data-turn-key") : "") : imageKey(imgs[0] || "");
 		const blockedMsg = imageGenBlockMessage(root);
 		const imagePending = !blockedMsg && isImageGenPending(root);
-		const waitingOnImageFollowUp = !blockedMsg && stop && userCount > nodes.length && finished;
+		const waitingOnImageFollowUp = !blockedMsg && stop && userCount > nodeTotal && finished;
 		const pending = imagePending || waitingOnImageFollowUp;
 		const hasImage = !blockedMsg && (finished || imgs.length > 0);
 		const streaming = isStillStreaming(last) || isStillStreaming(root) || !!streamingNode;
@@ -82,20 +86,20 @@ func evaluateResponseStatus(ctx context.Context) (responseStatus, error) {
 		const replyComplete = !streaming && !stop && !thinking && copyReady && len > 0;
 		if (blockedMsg && replyComplete) {
 			const tail = tc.length >= blockedMsg.length ? tc : blockedMsg;
-			return {generating: false, hasImage: false, imageGenerating: false, imagePending: false, imageFailed: true, copyReady: copyReady, lastImage: lastImage, statusLine: "", imageCount: 0, len: Math.max(tail.length, 1), tail: tail, nodeCount: nodes.length, userCount: userCount};
+			return {generating: false, hasImage: false, imageGenerating: false, imagePending: false, imageFailed: true, copyReady: copyReady, lastImage: lastImage, statusLine: "", imageCount: 0, len: Math.max(tail.length, 1), tail: tail, nodeCount: nodeTotal, userCount: userCount};
 		}
 		if (finished && !pending) {
-			return {generating: false, hasImage: true, imageGenerating: false, imagePending: false, copyReady: copyReady, lastImage: lastImage, statusLine: "", imageCount: Math.max(imgs.length, 1), len: Math.max(len, 1), tail: tc.substring(Math.max(0, len - 400)), nodeCount: nodes.length, userCount: userCount};
+			return {generating: false, hasImage: true, imageGenerating: false, imagePending: false, copyReady: copyReady, lastImage: lastImage, statusLine: "", imageCount: Math.max(imgs.length, 1), len: Math.max(len, 1), tail: tc.substring(Math.max(0, len - 400)), nodeCount: nodeTotal, userCount: userCount};
 		}
 		const awaitingCopy = len > 0 && !copyReady && !hasImage;
 		const stillWriting = streaming || imagePending || waitingOnImageFollowUp || chrome || stop || thinking || awaitingCopy || (blockedMsg && !replyComplete);
 		if (stillWriting || pending || (stop && !len && !hasImage)) {
-			return {generating: true, hasImage: hasImage, imageGenerating: pending, imagePending: imagePending, copyReady: copyReady, lastImage: lastImage, statusLine: statusLine || (chrome || thinking ? "Thinking..." : ""), imageCount: imgs.length, nodeCount: nodes.length, userCount: userCount};
+			return {generating: true, hasImage: hasImage, imageGenerating: pending, imagePending: imagePending, copyReady: copyReady, lastImage: lastImage, statusLine: statusLine || (chrome || thinking ? "Thinking..." : ""), imageCount: imgs.length, nodeCount: nodeTotal, userCount: userCount};
 		}
 		if (!len && !hasImage) {
-			return {generating: true, imageGenerating: false, imagePending: imagePending, copyReady: copyReady, lastImage: lastImage, statusLine: statusLine, nodeCount: nodes.length, userCount: userCount, imageCount: 0};
+			return {generating: true, imageGenerating: false, imagePending: imagePending, copyReady: copyReady, lastImage: lastImage, statusLine: statusLine, nodeCount: nodeTotal, userCount: userCount, imageCount: 0};
 		}
-		return {generating: false, hasImage: hasImage, imageGenerating: false, imagePending: imagePending, copyReady: copyReady, lastImage: lastImage, statusLine: "", imageCount: hasImage ? Math.max(imgs.length, 1) : imgs.length, len: hasImage ? Math.max(len, 1) : len, tail: tc.substring(Math.max(0, len - 400)), nodeCount: nodes.length, userCount: userCount};
+		return {generating: false, hasImage: hasImage, imageGenerating: false, imagePending: imagePending, copyReady: copyReady, lastImage: lastImage, statusLine: "", imageCount: hasImage ? Math.max(imgs.length, 1) : imgs.length, len: hasImage ? Math.max(len, 1) : len, tail: tc.substring(Math.max(0, len - 400)), nodeCount: nodeTotal, userCount: userCount};
 	})()`
 
 	var status responseStatus
@@ -142,7 +146,7 @@ func fetchFullResponse(ctx context.Context) (string, error) {
 		` + jsImageHelpers + `
 		` + jsAssistantNodes + `
 		if (!nodes.length) return "";
-		return assistantTextWithoutImageGen(nodes[nodes.length - 1]);
+		return assistantDisplayText(nodes[nodes.length - 1]);
 	})()`
 
 	var text string
@@ -219,6 +223,19 @@ func maybeSavePartial(ctx context.Context, statusLen int, lastPartial *string, l
 		*lastPartial = text
 		*lastFetch = time.Now()
 	}
+}
+
+// errNoAnswer is a notice ChatGPT shows in place of an answer.
+type errNoAnswer struct{ notice string }
+
+func (e errNoAnswer) Error() string { return "ChatGPT: " + e.notice }
+
+// noAnswer reports the notice for this turn's prompt, ignoring an older one.
+func noAnswer(baseline, status responseStatus) error {
+	if status.Error == "" || status.UserCount <= baseline.UserCount {
+		return nil
+	}
+	return errNoAnswer{status.Error}
 }
 
 func responseStarted(baseline, status responseStatus, expectImage bool) bool {
@@ -402,7 +419,7 @@ func waitOrStop(d time.Duration, stop <-chan struct{}) bool {
 	}
 }
 
-func waitForResponse(ctx context.Context, expectImage bool, baseline responseStatus, lastStatus *string, stop <-chan struct{}) ([]byte, int, error) {
+func waitForResponse(ctx context.Context, expectImage bool, baseline responseStatus, lastStatus *string, live *livePrinter, stop <-chan struct{}) ([]byte, int, error) {
 	waitStart := time.Now()
 
 	if lastStatus == nil {
@@ -417,6 +434,7 @@ func waitForResponse(ctx context.Context, expectImage bool, baseline responseSta
 	var stableCount int
 	var peakLen int
 	var dismissedDialog bool
+	var textOnlySince time.Time
 
 	returnPartial := func(warn string) ([]byte, int, error) {
 		if lastPartial == "" {
@@ -451,7 +469,9 @@ func waitForResponse(ctx context.Context, expectImage bool, baseline responseSta
 		if status.ImageGenerating {
 			imageMode = true
 		}
-		printChatStatus(status, lastChatStatus)
+		if !live.active() {
+			printChatStatus(status, lastChatStatus)
+		}
 	}
 
 	newContent := func(status responseStatus) bool {
@@ -482,6 +502,9 @@ func waitForResponse(ctx context.Context, expectImage bool, baseline responseSta
 			}
 			continue
 		}
+		if err := noAnswer(baseline, status); err != nil {
+			return nil, peakLen, err
+		}
 		if dismissBlockingDialogs(ctx) && !dismissedDialog {
 			fmt.Fprintln(os.Stderr, "Dismissed ChatGPT's Too many requests dialog.")
 			dismissedDialog = true
@@ -495,6 +518,17 @@ func waitForResponse(ctx context.Context, expectImage bool, baseline responseSta
 
 		if out, n, ok, err := grabFinishedReply(ctx, baseline, status, imageMode); ok {
 			return out, n, err
+		}
+		// A prompt that merely mentions "image" or "background" gets a normal
+		// text reply; stop expecting a picture once that reply has settled.
+		if imageMode && replyFinished(baseline, status) && !newImageThisTurn(baseline, status) {
+			if textOnlySince.IsZero() {
+				textOnlySince = time.Now()
+			} else if time.Since(textOnlySince) >= imageTextOnlyWait {
+				imageMode = false
+			}
+		} else {
+			textOnlySince = time.Time{}
 		}
 		if replyFinished(baseline, status) && !imageMode && !started {
 			stableCount = 0

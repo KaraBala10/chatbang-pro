@@ -38,6 +38,7 @@
 - **Temporary chat** — `--temp` (also works with `--gpt`)
 - **Image generation** — waits for ChatGPT's image widget, saves files under `~/chatbang/images`, and prints `[image] path` in the reply
 - **File attachments** — code-interpreter files (`.py`, `.txt`, …) are saved under `~/chatbang/files` and printed as `[file] path`
+- **Live replies** — read the answer on the terminal while it is being written
 - **Markdown replies** — TTY sessions render markdown; pipes keep raw markdown for scripts
 - **Reply block** — every answer is wrapped in `<<<chatbang-pro` … `>>>` so it is easy to parse
 - **Conversation URL** — after the first reply, stderr prints `Conversation: https://chatgpt.com/c/…`; follow-ups stay on that thread
@@ -128,6 +129,7 @@ profile=/home/you/.config/chatbang/profile_data
 | `browser` | Path to the Chromium-based executable |
 | `headless` | `true` (default) hides the browser; `false` shows it |
 | `profile` | Chromium user-data dir. Default is `~/.config/chatbang/profile_data`. Snap Chromium cannot use a hidden path; it uses `~/chatbang/profile_data` instead |
+| `keepalive` | How long the browser stays open after a `-m` command, e.g. `30m`. Default `10m`; `off` closes it every time |
 
 `--headless` and `--no-headless` override `headless` for that run only.
 
@@ -157,7 +159,36 @@ Type a prompt at `>`. Empty lines are ignored. While a reply is generating, **Ct
 | `--temporary-chat`, `--temp` | Temporary chat ([chatgpt.com/?temporary-chat=true](https://chatgpt.com/?temporary-chat=true)); works with `--gpt` |
 | `--gpt`, `--custom-gpt`, `-g` | Custom GPT: full URL, `/g/g-...` path, or `g-...` id |
 | `--message`, `-m` | Send one prompt, print the reply, and exit |
+| `--file`, `-f` | Attach a file or image to the `-m` question; repeat it for more |
+| `--doctor` | Check that everything works, and say what to fix if not |
+| `--stop` | Close the background browser that `-m` keeps open |
 | `--instances` | Print how many chatbang-pro instances are currently running |
+
+### Files, images, and piped text
+
+```bash
+chatbang-pro -m "What is in this picture?" -f photo.png
+chatbang-pro -m "Compare these" -f old.csv -f new.csv
+cat error.log | chatbang-pro -m "What is wrong here?"
+```
+
+In an interactive chat, write `@` and the path: `summarize @notes.txt`, or `@"my photo.png"` when the name has spaces. Only files that exist are attached.
+
+`-m` reads whatever is piped into it. Text over 30,000 bytes is attached as a file. In a shell loop that reads lines, add `< /dev/null` so that `-m` does not consume them.
+
+### When something does not work
+
+```bash
+chatbang-pro --doctor
+```
+
+It checks the browser, the profile, the login, and ChatGPT's page, then sends one short message in a temporary chat. Each problem comes with what to do about it.
+
+### Faster `-m` commands
+
+The first `-m` command starts a headless browser and leaves it running in the background, so the next ones skip browser start and page load. Each command still gets a new chat. The browser uses memory while it is open; it closes itself after 10 minutes without use, or right away with `chatbang-pro --stop`.
+
+A command that comes while another one is being answered starts a browser of its own. `--no-headless` never uses the background browser.
 
 ## Output
 
@@ -171,7 +202,7 @@ Hello! How can I help?
 >>>
 ```
 
-On a TTY, the text inside the block is rendered as terminal markdown. When stdout is a pipe, the block keeps the raw markdown so scripts can parse it. `[image]` and `[file]` lines stay as-is and are not run through the markdown renderer.
+On a TTY, the text inside the block is rendered as terminal markdown and is typed out while ChatGPT writes it, already formatted. A code block or paragraph taller than the window shows its last lines until it is complete, then in full. When stdout is a pipe, the block keeps the raw markdown so scripts can parse it. `[image]` and `[file]` lines stay as-is and are not run through the markdown renderer.
 
 | Stream | Content |
 | --- | --- |
@@ -187,7 +218,7 @@ Chatbang Pro automates a real Chromium tab with [chromedp](https://github.com/ch
 1. Opens [chatgpt.com](https://chatgpt.com) (or a custom GPT / temporary-chat URL) with a dedicated profile.
 2. Fills the composer and sends the prompt.
 3. Waits until streaming finishes, an image is ready, or ChatGPT shows an image-policy error.
-4. Reads the assistant reply from ChatGPT's Copy action without writing the OS clipboard. Falls back to the page DOM if Copy is unavailable.
+4. Reads the reply from the response the page receives, as it arrives. Falls back to ChatGPT's Copy action (without writing the OS clipboard) and then to the page itself.
 5. Prints the reply block. Image files are saved under `~/chatbang/images`; code-interpreter attachments under `~/chatbang/files`.
 
 Follow-up prompts stay on the same conversation. The page is not reloaded on every turn.
@@ -196,11 +227,12 @@ Follow-up prompts stay on the same conversation. The page is not reloaded on eve
 
 | Path | Purpose |
 | --- | --- |
-| `~/.config/chatbang/chatbang` | Browser path, headless flag, profile dir |
+| `~/.config/chatbang/chatbang` | Browser path, headless flag, profile dir, keepalive |
 | `~/.config/chatbang/profile_data` | Default Chromium user-data dir |
 | `~/chatbang/profile_data` | Profile dir used with Snap Chromium |
 | `~/chatbang/images` | Saved generated images |
 | `~/chatbang/files` | Saved code-interpreter attachments |
+| `~/chatbang/uploads` | Files being attached; removed after each question |
 
 ## Limits
 

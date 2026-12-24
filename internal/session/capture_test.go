@@ -3,6 +3,8 @@ package session
 import (
 	"strings"
 	"testing"
+
+	"github.com/chromedp/cdproto/network"
 )
 
 func TestResponseStartedIgnoresBaselineImage(t *testing.T) {
@@ -137,5 +139,42 @@ func TestIsConversationPOST(t *testing.T) {
 		if got := isConversationPOST(tc.method, tc.url); got != tc.want {
 			t.Fatalf("%s %s: got %v want %v", tc.method, tc.url, got, tc.want)
 		}
+	}
+}
+
+func TestUploadsAreNotGeneratedImages(t *testing.T) {
+	c := &conversationCapture{uploads: map[string]bool{}, pendingImageIDs: map[network.RequestID]string{
+		"1": "https://chatgpt.com/backend-api/estuary/content?id=file_0000000033e091f4aaafc39a5f0e0cbe&ts=1",
+	}, fileIDs: []string{"file_0000000033e091f4aaafc39a5f0e0cbe", "file_00000000c2589211ba882e558e1eb395"}}
+	if !c.sawImageGen() {
+		t.Fatal("an unknown picture counts as generated")
+	}
+	c.noteUploads(fileKeys("https://x.oaiusercontent.com/files/00000000-33e0-91f4-aaaf-c39a5f0e0cbe/raw?sig=1"))
+	if c.sawImageGen() {
+		t.Fatal("the uploaded picture counts as generated")
+	}
+	if ids := c.imageFileIDs(); len(ids) != 1 || ids[0] != "file_00000000c2589211ba882e558e1eb395" {
+		t.Fatalf("ids = %q", ids)
+	}
+
+	var r sseReader
+	r.feed([]byte(`data: {"v":{"message":{"id":"u","author":{"role":"user"},"content":{"content_type":"multimodal_text","parts":[{"asset_pointer":"sediment://file_0000000033e091f4aaafc39a5f0e0cbe"},"hi"]}}}}` + "\n"))
+	if len(r.state.sent) != 1 || r.state.sent[0] != "0000000033e091f4aaafc39a5f0e0cbe" {
+		t.Fatalf("sent = %q", r.state.sent)
+	}
+}
+
+func TestOnlyDownloadsCountAsGenerated(t *testing.T) {
+	for url, want := range map[string]bool{
+		"blob:https://chatgpt.com/28f1283f-d093-4121-944f-73c6f8669695":                                                                             false,
+		"https://chatgpt.com/backend-api/files/process_upload_stream":                                                                               false,
+		"https://chatgpt.com/backend-api/files/download/file_000000007f7091f48989e0e73c89b438?conversation_id=6b2d1a83-2874-83eb-8b03-03838e9e46d2": true,
+	} {
+		if got := isLikelyGeneratedImage(url); got != want {
+			t.Errorf("%s: %v", url, got)
+		}
+	}
+	if keys := fileKeys("/files/download/file_000000007f7091f48989e0e73c89b438?conversation_id=6b2d1a83-2874-83eb-8b03-03838e9e46d2"); len(keys) != 1 {
+		t.Errorf("keys = %q", keys)
 	}
 }

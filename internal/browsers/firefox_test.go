@@ -59,3 +59,11 @@ func TestReadFirefoxCookies(t *testing.T) {
 		t.Fatal("expected session token")
 	}
 }
+
+func TestFirefoxExpirySeconds(t *testing.T) {
+	for in, want := range map[float64]float64{0: 0, 1798000000: 1798000000, 1798000000000: 1798000000} {
+		if got := firefoxExpirySeconds(in); got != want {
+			t.Fatalf("%v: got %v want %v", in, got, want)
+		}
+	}
+}

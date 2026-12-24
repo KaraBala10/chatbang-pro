@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/storage"
 	"github.com/chromedp/chromedp"
 
@@ -29,6 +30,10 @@ func extractChromium(src Source) ([]Cookie, error) {
 		config.ExecPathOptions(src.ExecPath)...,
 	)
 	allocOpts = append(allocOpts,
+		// chromedp defaults to a fake key store; cookies written by the user's
+		// own browser can only be decrypted with the real one.
+		chromedp.Flag("password-store", false),
+		chromedp.Flag("use-mock-keychain", false),
 		chromedp.UserDataDir(tmp),
 		chromedp.Flag("profile-directory", src.ProfileDir),
 		chromedp.Flag("headless", true),
@@ -37,10 +42,9 @@ func extractChromium(src Source) ([]Cookie, error) {
 		chromedp.Flag("no-default-browser-check", true),
 	)
 	allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), allocOpts...)
-	defer allocCancel()
 
 	ctx, ctxCancel := chromedp.NewContext(allocCtx, chromedp.WithErrorf(quietErrorf))
-	defer ctxCancel()
+	defer config.CloseBrowser(ctx, ctxCancel, allocCancel, tmp)
 
 	runCtx, runCancel := context.WithTimeout(ctx, 45*time.Second)
 	defer runCancel()
@@ -49,8 +53,12 @@ func extractChromium(src Source) ([]Cookie, error) {
 		return nil, fmt.Errorf("open %s profile: %w (close %s if it is running and try again)", src.Name, err, src.Name)
 	}
 
-	raw, err := storage.GetCookies().Do(runCtx)
-	if err != nil {
+	var raw []*network.Cookie
+	if err := chromedp.Run(runCtx, chromedp.ActionFunc(func(ctx context.Context) error {
+		var err error
+		raw, err = storage.GetCookies().Do(ctx)
+		return err
+	})); err != nil {
 		return nil, fmt.Errorf("read %s cookies: %w", src.Name, err)
 	}
 
@@ -72,7 +80,11 @@ func extractChromium(src Source) ([]Cookie, error) {
 }
 
 func snapshotChromiumProfile(src Source) (string, error) {
-	tmp, err := os.MkdirTemp("", "chatbang-import-*")
+	parent, err := snapshotParent(src.ExecPath)
+	if err != nil {
+		return "", err
+	}
+	tmp, err := os.MkdirTemp(parent, "chatbang-import-*")
 	if err != nil {
 		return "", err
 	}
@@ -117,6 +129,20 @@ func snapshotChromiumProfile(src Source) (string, error) {
 		return "", fmt.Errorf("no cookie database found in %s", src.Label())
 	}
 	return tmp, nil
+}
+
+// snapshotParent picks where the temporary profile copy goes. A snap browser
+// has a private /tmp and cannot see hidden home paths, so it needs a plain one.
+func snapshotParent(execPath string) (string, error) {
+	if !config.IsSnapBrowser(execPath) {
+		return "", nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(home, "chatbang")
+	return dir, os.MkdirAll(dir, 0o755)
 }
 
 func quietErrorf(format string, a ...interface{}) {

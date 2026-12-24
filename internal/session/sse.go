@@ -2,20 +2,27 @@ package session
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 )
 
+// citationMarker matches the private-use markers ChatGPT puts around source
+// references (cite…); the web page turns them into links.
+var citationMarker = regexp.MustCompile(`\x{E200}[^\x{E201}]*\x{E201}`)
+
 type parsedTurn struct {
-	Text          string
-	ImageURLs     []string
-	AssetIDs      []string
-	SandboxPaths  []string
-	MessageID     string
-	HasImage      bool
+	exact        bool // Text is the complete reply as it was sent
+	Text         string
+	ImageURLs    []string
+	AssetIDs     []string
+	SandboxPaths []string
+	MessageID    string
+	HasImage     bool
 }
 
 func parseConversationSSE(raw string) parsedTurn {
 	var turn parsedTurn
+	var state sseState
 	seenURL := map[string]bool{}
 	seenAsset := map[string]bool{}
 	for _, line := range strings.Split(raw, "\n") {
@@ -31,57 +38,113 @@ func parseConversationSSE(raw string) parsedTurn {
 		if err := json.Unmarshal([]byte(data), &obj); err != nil {
 			continue
 		}
-		applySSEObject(obj, &turn)
-		scanImages(obj, &turn, seenURL, seenAsset)
+		state.apply(obj, &turn)
+		if !state.user { // pictures the user sent are not generated ones
+			scanImages(obj, &turn, seenURL, seenAsset)
+		}
 	}
-	turn.Text = strings.TrimSpace(turn.Text)
+	turn.Text = strings.TrimSpace(withoutWidgetTags(citationMarker.ReplaceAllString(turn.Text, "")))
 	turn.SandboxPaths = uniqueStrings(append(turn.SandboxPaths, extractSandboxPaths(turn.Text)...))
 	turn.HasImage = turn.HasImage || len(turn.ImageURLs) > 0 || len(turn.AssetIDs) > 0
 	return turn
 }
 
-func applySSEObject(obj map[string]any, turn *parsedTurn) {
-	text := &turn.Text
-	if msg, _ := obj["message"].(map[string]any); msg != nil {
-		if id, _ := msg["id"].(string); strings.TrimSpace(id) != "" {
-			turn.MessageID = strings.TrimSpace(id)
-		}
-		author, _ := msg["author"].(map[string]any)
-		role, _ := author["role"].(string)
-		if role == "assistant" {
-			if parts := assistantParts(msg); parts != "" {
-				*text = parts
-				turn.SandboxPaths = uniqueStrings(append(turn.SandboxPaths, extractSandboxPaths(parts)...))
-			}
-		}
-	}
+// sseState follows ChatGPT's delta stream. An event may leave out its path, in
+// which case it continues the previous one, and one stream carries several
+// messages (reasoning, tool calls, the answer).
+type sseState struct {
+	path       string
+	hidden     bool     // current message is not part of the visible reply
+	commentary bool     // current message is a progress note before the answer
+	user       bool     // current message is the prompt
+	sent       []string // files found in the prompt
+	finished   bool     // current message is complete
+	replace    bool     // a new visible message started; its first text replaces the old
+}
 
+func (st *sseState) apply(obj map[string]any, turn *parsedTurn) {
+	if msg, _ := obj["message"].(map[string]any); msg != nil {
+		st.message(msg, turn)
+	}
+	if p, ok := obj["p"].(string); ok {
+		st.path = p
+	}
+	op, _ := obj["o"].(string)
 	switch v := obj["v"].(type) {
 	case string:
-		*text += v
-		turn.SandboxPaths = uniqueStrings(append(turn.SandboxPaths, extractSandboxPaths(v)...))
+		st.chunk(st.path, op, v, turn)
+	case map[string]any:
+		if msg, _ := v["message"].(map[string]any); msg != nil {
+			st.message(msg, turn)
+		}
 	case []any:
 		for _, item := range v {
-			op, _ := item.(map[string]any)
-			if op == nil {
+			patch, _ := item.(map[string]any)
+			if patch == nil {
 				continue
 			}
-			chunk, _ := op["v"].(string)
-			if chunk == "" {
-				continue
-			}
-			path, _ := op["p"].(string)
-			if path != "" && !strings.Contains(path, "content/parts") {
-				continue
-			}
-			turn.SandboxPaths = uniqueStrings(append(turn.SandboxPaths, extractSandboxPaths(chunk)...))
-			if op["o"] == "replace" {
-				*text = chunk
-			} else {
-				*text += chunk
-			}
+			chunk, _ := patch["v"].(string)
+			path, _ := patch["p"].(string)
+			op, _ := patch["o"].(string)
+			st.chunk(path, op, chunk, turn)
 		}
 	}
+}
+
+func (st *sseState) message(msg map[string]any, turn *parsedTurn) {
+	author, _ := msg["author"].(map[string]any)
+	role, _ := author["role"].(string)
+	recipient, _ := msg["recipient"].(string)
+	content, _ := msg["content"].(map[string]any)
+	kind, _ := content["content_type"].(string)
+	st.path = ""
+	st.finished = false
+	st.user = role == "user"
+	if st.user {
+		if raw, err := json.Marshal([]any{msg["content"], msg["metadata"]}); err == nil {
+			st.sent = append(st.sent, fileKeys(string(raw))...)
+		}
+	}
+	channel, _ := msg["channel"].(string)
+	st.commentary = channel != "" && channel != "final"
+	st.hidden = role != "assistant" || (recipient != "" && recipient != "all") ||
+		(kind != "" && kind != "text" && kind != "multimodal_text")
+	if role != "assistant" {
+		return
+	}
+	if id, _ := msg["id"].(string); strings.TrimSpace(id) != "" {
+		turn.MessageID = strings.TrimSpace(id)
+	}
+	parts := assistantParts(msg)
+	turn.SandboxPaths = uniqueStrings(append(turn.SandboxPaths, extractSandboxPaths(parts)...))
+	if st.hidden {
+		return
+	}
+	st.replace = true
+	if parts != "" {
+		turn.Text = parts
+		st.replace = false
+	}
+}
+
+func (st *sseState) chunk(path, op, chunk string, turn *parsedTurn) {
+	if chunk == "" {
+		return
+	}
+	if path == "/message/status" && chunk == "finished_successfully" {
+		st.finished = true
+		return
+	}
+	turn.SandboxPaths = uniqueStrings(append(turn.SandboxPaths, extractSandboxPaths(chunk)...))
+	if st.hidden || (path != "" && !strings.Contains(path, "content/parts")) {
+		return
+	}
+	if op == "replace" || st.replace {
+		turn.Text = chunk
+	} else {
+		turn.Text += chunk
+	}
+	st.replace = false
 }
 
 func assistantParts(msg map[string]any) string {
@@ -148,7 +211,7 @@ func scanImages(v any, turn *parsedTurn, seenURL, seenAsset map[string]bool) {
 		if strings.Contains(x, "sandbox:") {
 			turn.SandboxPaths = uniqueStrings(append(turn.SandboxPaths, extractSandboxPaths(x)...))
 		}
-		if id := fileIDFromPointer(x); strings.Contains(x, "file-service://") && id != "" && !seenAsset[id] {
+		if id := fileIDFromPointer(x); (strings.Contains(x, "file-service://") || strings.Contains(x, "sediment://")) && id != "" && !seenAsset[id] {
 			seenAsset[id] = true
 			turn.AssetIDs = append(turn.AssetIDs, id)
 			turn.HasImage = true

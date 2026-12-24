@@ -33,6 +33,9 @@ Type a prompt at `+"`> `"+`, wait for `+"`[Thinking...]`"+`, then read the reply
 | `+"`--temporary-chat`"+`, `+"`--temp`"+` | Use [temporary chat](%s) (works with `+"`--gpt`"+` too) |
 | `+"`--gpt`"+`, `+"`--custom-gpt`"+`, `+"`-g`"+` | Chat with a [custom GPT](https://chatgpt.com/gpts) (full URL, `+"`/g/g-...`"+` path, or `+"`g-...`"+` id) |
 | `+"`--message`"+`, `+"`-m`"+` | Send one prompt, print the reply, and exit (non-interactive) |
+| `+"`--file`"+`, `+"`-f`"+` | Attach a file or image to the `+"`-m`"+` question (repeatable); in a chat, write `+"`@path`"+` |
+| `+"`--doctor`"+` | Check that everything works, and say what to fix if not |
+| `+"`--stop`"+` | Close the background browser that `+"`-m`"+` keeps open for speed |
 | `+"`--instances`"+` | Print how many chatbang-pro instances are currently running |
 
 ## First-time setup
@@ -56,6 +59,7 @@ profile=/home/you/chatbang/profile_data
 | `+"`browser`"+` | Path to your Chromium-based browser executable |
 | `+"`headless`"+` | `+"`true`"+` (default) hides the browser; `+"`false`"+` shows it |
 | `+"`profile`"+` | Chromium user-data dir (Snap Chromium needs a non-hidden path such as `+"`~/chatbang/profile_data`"+`) |
+| `+"`keepalive`"+` | How long the browser stays open after `+"`-m`"+` (default `+"`10m`"+`, `+"`off`"+` to disable) |
 
 CLI flags override `+"`headless`"+` for that run only.
 
@@ -71,6 +75,8 @@ chatbang-pro --gpt https://chatgpt.com/g/g-xxx --temp
 chatbang-pro -g g-81BdggBV3-website-mobile-app-builder-ui-ux-web-design
 chatbang-pro --gpt https://chatgpt.com/g/g-xxx --message "كيفك"
 chatbang-pro -m "What is 2+2?"
+chatbang-pro -m "What is this?" -f photo.png
+cat error.log | chatbang-pro -m "What is wrong?"
 chatbang-pro --config                 # import session from another browser, or log in
 chatbang-pro --instances              # how many instances are running
 `+"```"+`

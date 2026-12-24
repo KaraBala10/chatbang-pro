@@ -36,6 +36,7 @@ func readFirefoxCookies(dbPath string) ([]Cookie, error) {
 		if err := rows.Scan(&c.Name, &c.Value, &c.Domain, &c.Path, &c.Expires, &secure, &httpOnly, &sameSite); err != nil {
 			return nil, err
 		}
+		c.Expires = firefoxExpirySeconds(c.Expires)
 		c.Secure = secure != 0
 		c.HTTPOnly = httpOnly != 0
 		c.SameSite = firefoxSameSite(sameSite)
@@ -43,6 +44,15 @@ func readFirefoxCookies(dbPath string) ([]Cookie, error) {
 		cookies = append(cookies, c)
 	}
 	return cookies, rows.Err()
+}
+
+// firefoxExpirySeconds normalizes moz_cookies.expiry: newer Firefox versions
+// store milliseconds instead of seconds.
+func firefoxExpirySeconds(v float64) float64 {
+	if v > 1e11 {
+		return v / 1000
+	}
+	return v
 }
 
 func firefoxSameSite(v int) string {

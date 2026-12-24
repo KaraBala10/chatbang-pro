@@ -1,6 +1,9 @@
 package cli
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestParse(t *testing.T) {
 	tests := []struct {
@@ -70,6 +73,12 @@ func TestParse(t *testing.T) {
 			want: Options{Headless: true, MessageFlag: true, Message: "hello"},
 		},
 		{
+			name: "files",
+			args: []string{"chatbang-pro", "-f", "a.txt", "--file=b c.png", "-m", "hi"},
+			base: true,
+			want: Options{Headless: true, MessageFlag: true, Message: "hi", Files: []string{"a.txt", "b c.png"}},
+		},
+		{
 			name: "instances flag",
 			args: []string{"chatbang-pro", "--instances"},
 			base: true,
@@ -92,7 +101,7 @@ func TestParse(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := Parse(tt.args, tt.base)
-			if got != tt.want {
+			if !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("Parse() = %+v, want %+v", got, tt.want)
 			}
 		})
@@ -107,5 +116,13 @@ func TestIsExitCommand(t *testing.T) {
 	}
 	if IsExitCommand("hello") {
 		t.Fatal("hello should not be an exit command")
+	}
+}
+
+func TestParseErrors(t *testing.T) {
+	for _, args := range [][]string{{"--tmep"}, {"hello"}, {"-g"}, {"--gpt="}, {"-m"}, {"-m", "  "}, {"--message="}, {"-f"}, {"-f", "a.txt"}} {
+		if got := Parse(append([]string{"chatbang-pro"}, args...), true); got.Err == nil {
+			t.Fatalf("%q should be rejected", args)
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParse(t *testing.T) {
@@ -142,10 +143,24 @@ func TestFormat(t *testing.T) {
 	got := Format(Settings{
 		Browser:  "/usr/bin/chromium-browser",
 		Headless: true,
-		Profile:  "/home/me/chatbang/profile_data",
+		Profile:  "/home/me/chatbang/profile_data", KeepAlive: DefaultKeepAlive,
 	})
 	want := "browser=/usr/bin/chromium-browser\nheadless=true\nprofile=/home/me/chatbang/profile_data\n"
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestKeepAliveSetting(t *testing.T) {
+	for in, want := range map[string]time.Duration{
+		"": DefaultKeepAlive, "keepalive=30m": 30 * time.Minute, "keepalive=off": 0, "keepalive=0": 0, "keepalive=junk": DefaultKeepAlive,
+	} {
+		s := Parse(strings.NewReader(in))
+		if s.KeepAlive != want {
+			t.Fatalf("%q: got %v want %v", in, s.KeepAlive, want)
+		}
+		if again := Parse(strings.NewReader(Format(s))); again.KeepAlive != want {
+			t.Fatalf("%q: lost on rewrite, got %v", in, again.KeepAlive)
+		}
 	}
 }

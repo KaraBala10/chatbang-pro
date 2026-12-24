@@ -65,7 +65,22 @@ func TestComposerHasPrompt(t *testing.T) {
 	if !composerHasPrompt("hello there", "hello") {
 		t.Fatal("contains match")
 	}
+	if !composerHasPrompt("one\n\ntwo", "one\ntwo") {
+		t.Fatal("paragraph breaks should match line breaks")
+	}
 	if composerHasPrompt("hi", "hello") {
 		t.Fatal("should not match")
+	}
+}
+
+func TestHeadingsAreNotNumbered(t *testing.T) {
+	got := renderTerminalMarkdown("# One\n## **Two**\ntext\n\n```sh\n# comment\n```")
+	for _, bad := range []string{"1 One", "1.1", "**", "##"} {
+		if strings.Contains(got, bad) {
+			t.Fatalf("%q in %q", bad, got)
+		}
+	}
+	if !strings.Contains(got, "\x1b[1mTwo") || !strings.Contains(got, "comment") {
+		t.Fatalf("got %q", got)
 	}
 }

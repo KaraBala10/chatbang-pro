@@ -4,6 +4,82 @@ All notable changes to Chatbang Pro are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.6.0] - 2026-12-24
+
+**Chatbang Pro — works with ChatGPT's new page, live replies, attachments, and faster `-m`**
+
+### Added
+
+- **Attachments** — `-f` / `--file` sends files and images with a `-m` question; in a chat, write `@path`
+- **Piped text** — `cat error.log | chatbang-pro -m "What is wrong?"`; text over 30,000 bytes is attached as a file
+- **`--doctor`** — checks the browser, profile, login, page, and a real reply, and says what is broken and how to fix it
+- **Any page language** — ChatGPT's buttons are recognized by structure, so the language of its interface does not matter
+- **Live replies** — on a terminal, the reply is typed out, fully formatted, while ChatGPT writes it; pipes and scripts still get the finished reply in one piece
+- **Background browser** — `-m` keeps one headless browser open and loads the next chat ahead of time, so later commands skip browser start and page load; it closes itself after 10 minutes without use
+- **`keepalive` setting** — how long it stays open (`keepalive=30m`), or `keepalive=off`
+- **`--stop` flag** — closes the background browser now
+
+### Fixed
+
+- Backslashes added before `*`, `_`, and backticks in prompts, which changed code sent to ChatGPT
+- Headings shown with made-up numbers ("1.0.1 Title") on a terminal
+- ChatGPT's redesigned page: composer, send/stop, replies, copy, generated images, and file cards work again (the previous layout is still supported)
+- ChatGPT notices such as "No response from ChatGPT" are reported instead of waiting forever
+- Prompts with several lines failing with "could not fill ChatGPT composer"
+- Pictures in ads or avatars being taken for generated images
+- Expired or missing ChatGPT login now stops within seconds with a clear message instead of hanging on "Waiting for chat to start…"
+- `--config` import from Chrome, Chromium, Edge, and Brave always failing with `invalid context`; it now also uses the system key store and works with Snap browsers
+- Firefox import when the cookie database stores expiry in milliseconds
+- Exiting and importing hanging forever with Snap Chromium, which ignores the kill signal
+- Browser left running after an error, `kill`, a closed terminal, or Ctrl+C during startup; leftovers from earlier runs are cleaned up on the next start
+- Extra instances keeping an old login after `--config`
+- Only the first line of piped input being sent
+- Reasoning, tool code, status words, and citation markers leaking into replies
+- Lost line breaks in replies read from the page, and replies that start with "Thinking" losing that word
+- Prompts that only mention "image" or "background" waiting forever for a picture
+- Image and code-interpreter downloads whose page scripts failed silently
+- High CPU use while a reply streams, and a 5s pause after replies in temporary chats
+- Arrow keys typing stray characters at the prompt
+
+### Changed
+
+- `-m` reads piped stdin; in a shell loop over input lines, add `< /dev/null` to keep it from consuming them
+- Failures exit with a non-zero status, and unknown flags or missing flag values are rejected
+
+### Install (Linux amd64)
+
+**Chromium (or another Chromium-based browser)**
+
+```bash
+# Ubuntu / Debian
+sudo apt update && sudo apt install -y chromium-browser
+# or: sudo snap install chromium
+
+# Fedora
+sudo dnf install -y chromium
+
+# Arch
+sudo pacman -S chromium
+```
+
+**chatbang-pro**
+
+```bash
+curl -L https://github.com/KaraBala10/chatbang-pro/releases/download/v1.6.0/chatbang-pro.tar.gz | tar -xz
+chmod +x chatbang-pro
+mkdir -p ~/.local/bin
+mv chatbang-pro ~/.local/bin/chatbang-pro
+chatbang-pro --config
+```
+
+### Examples
+
+```bash
+chatbang-pro -m "What is in this picture?" -f photo.png
+cat error.log | chatbang-pro -m "What is wrong here?"
+chatbang-pro --doctor
+```
+
 ## [1.5.0] - 2026-09-06
 
 **Chatbang Pro — multiple sessions, faster replies, and temporary-chat fixes**

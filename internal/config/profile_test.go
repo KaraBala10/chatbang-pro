@@ -90,3 +90,29 @@ func TestTerminateProfileProcesses(t *testing.T) {
 		t.Fatalf("leftover pids: %v", leftover)
 	}
 }
+
+func TestOrphanedBrowser(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available")
+	}
+	start := func(args ...string) int {
+		cmd := exec.Command(python, append([]string{"-c", "import time; time.sleep(30)"}, args...)...)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		return cmd.Process.Pid
+	}
+	time.Sleep(50 * time.Millisecond)
+	// This test process counts as a live chatbang-pro, so its child is not orphaned.
+	if orphanedBrowser([]int{start("--remote-debugging-port=0")}) {
+		t.Fatal("browser of a live chatbang-pro must be left alone")
+	}
+	if orphanedBrowser([]int{start("--user-data-dir=/x")}) {
+		t.Fatal("a browser the user opened must be left alone")
+	}
+	if parentPID(os.Getpid()) != os.Getppid() {
+		t.Fatal("parentPID")
+	}
+}

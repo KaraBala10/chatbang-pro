@@ -1,17 +1,27 @@
 package cli
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+
+	"github.com/KaraBala10/chatbang-pro/internal/background"
+)
 
 // Options holds parsed command-line flags.
 type Options struct {
-	WantConfig     bool
-	WantHelp       bool
-	WantInstances  bool
-	Headless       bool
-	TemporaryChat  bool
-	CustomGPT      string
-	Message        string
-	MessageFlag    bool
+	WantConfig    bool
+	WantHelp      bool
+	WantInstances bool
+	WantStop      bool
+	WantDoctor    bool
+	Files         []string // to attach
+	WantServe     bool
+	Headless      bool
+	TemporaryChat bool
+	CustomGPT     string
+	Message       string
+	MessageFlag   bool
+	Err           error // first problem found while parsing
 }
 
 func flagValue(args []string, i int) (string, int, bool) {
@@ -21,8 +31,17 @@ func flagValue(args []string, i int) (string, int, bool) {
 	return args[i+1], i + 1, true
 }
 
+func (o *Options) fail(format string, a ...any) {
+	if o.Err == nil {
+		o.Err = fmt.Errorf(format, a...)
+	}
+}
+
 func setCustomGPT(opts *Options, value string) {
 	opts.CustomGPT = strings.TrimSpace(value)
+	if opts.CustomGPT == "" {
+		opts.fail("--gpt requires a value")
+	}
 }
 
 // Parse applies flags and modes. --config takes precedence over --help.
@@ -37,6 +56,20 @@ func Parse(args []string, headless bool) Options {
 			opts.WantHelp = true
 		case "--instances":
 			opts.WantInstances = true
+		case "--doctor":
+			opts.WantDoctor = true
+		case "--file", "-f":
+			value, next, ok := flagValue(args, i)
+			if !ok || strings.TrimSpace(value) == "" {
+				opts.fail("%s requires a path", arg)
+				continue
+			}
+			opts.Files = append(opts.Files, value)
+			i = next
+		case "--stop":
+			opts.WantStop = true
+		case background.ServeFlag:
+			opts.WantServe = true
 		case "--headless":
 			opts.Headless = true
 		case "--no-headless":
@@ -46,6 +79,7 @@ func Parse(args []string, headless bool) Options {
 		case "--gpt", "--custom-gpt", "-g":
 			value, next, ok := flagValue(args, i)
 			if !ok {
+				opts.fail("%s requires a value", arg)
 				continue
 			}
 			setCustomGPT(&opts, value)
@@ -65,8 +99,18 @@ func Parse(args []string, headless bool) Options {
 			} else if value, ok := strings.CutPrefix(arg, "--message="); ok {
 				opts.MessageFlag = true
 				opts.Message = value
+			} else if value, ok := strings.CutPrefix(arg, "--file="); ok && value != "" {
+				opts.Files = append(opts.Files, value)
+			} else {
+				opts.fail("unknown argument %q", arg)
 			}
 		}
+	}
+	if opts.MessageFlag && strings.TrimSpace(opts.Message) == "" {
+		opts.fail("--message requires a value")
+	}
+	if len(opts.Files) > 0 && !opts.MessageFlag {
+		opts.fail("--file needs a question: add -m \"…\" (in a chat, write @path instead)")
 	}
 	return opts
 }

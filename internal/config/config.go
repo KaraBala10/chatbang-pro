@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/chromedp/chromedp"
 )
@@ -40,7 +41,13 @@ type Settings struct {
 	Browser  string
 	Headless bool
 	Profile  string
+	// KeepAlive is how long the browser stays open after a -m command; 0 turns
+	// that off.
+	KeepAlive time.Duration
 }
+
+// DefaultKeepAlive is used when the config file does not set keepalive.
+const DefaultKeepAlive = 10 * time.Minute
 
 // Paths holds config and profile locations under the user home directory.
 type Paths struct {
@@ -199,6 +206,9 @@ func Format(s Settings) string {
 	if strings.TrimSpace(s.Profile) != "" {
 		b.WriteString("profile=" + s.Profile + "\n")
 	}
+	if s.KeepAlive != DefaultKeepAlive {
+		b.WriteString("keepalive=" + s.KeepAlive.String() + "\n")
+	}
 	return b.String()
 }
 
@@ -215,7 +225,7 @@ func parseBool(value string) (bool, bool) {
 
 // Parse reads browser, headless, and profile settings from a config file reader.
 func Parse(r io.Reader) Settings {
-	s := Settings{Headless: true}
+	s := Settings{Headless: true, KeepAlive: DefaultKeepAlive}
 
 	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
@@ -238,6 +248,12 @@ func Parse(r io.Reader) Settings {
 			}
 		case "profile":
 			s.Profile = value
+		case "keepalive":
+			if on, ok := parseBool(value); ok && !on {
+				s.KeepAlive = 0
+			} else if d, err := time.ParseDuration(value); err == nil && d >= 0 {
+				s.KeepAlive = d
+			}
 		}
 	}
 	return s

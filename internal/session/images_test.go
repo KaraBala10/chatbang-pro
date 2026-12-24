@@ -84,7 +84,7 @@ func TestLiveImageGen(t *testing.T) {
 	}
 	t.Cleanup(sess.Close)
 
-	out, _, err := sess.runTurn("Generate an image of a cat sitting in a garden. Create the image now; do not ask questions.")
+	out, _, err := sess.runTurn("Generate an image of a cat sitting in a garden. Create the image now; do not ask questions.", nil)
 	t.Logf("err=%v out=%s", err, out)
 	if err != nil {
 		t.Fatal(err)

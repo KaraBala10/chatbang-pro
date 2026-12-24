@@ -3,7 +3,6 @@ package session
 import (
 	"context"
 	"fmt"
-	"log"
 	"os"
 	"strings"
 	"sync"
@@ -20,26 +19,24 @@ import (
 )
 
 // Setup imports a ChatGPT session from another browser, or falls back to manual login.
-func Setup(browser, profileDir, homeDir string) {
+func Setup(browser, profileDir, homeDir string) error {
 	sources := browsers.Discover(homeDir)
 	fmt.Println("Chatbang Pro setup")
 	fmt.Println()
 	if len(sources) == 0 {
 		fmt.Println("No other browser profiles found on this system.")
 		fmt.Println()
-		LoginProfile(browser, profileDir)
-		return
+		return LoginProfile(browser, profileDir)
 	}
 
 	fmt.Println("Import a ChatGPT session from another browser, or log in manually.")
 	fmt.Println()
 	src, err := browsers.PromptSelect(os.Stdout, os.Stdin, sources)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	if src == nil {
-		LoginProfile(browser, profileDir)
-		return
+		return LoginProfile(browser, profileDir)
 	}
 
 	fmt.Printf("Reading session from %s…\n", src.Label())
@@ -48,14 +45,11 @@ func Setup(browser, profileDir, homeDir string) {
 		fmt.Printf("Could not import that session: %v\n", err)
 		fmt.Println("Falling back to manual login.")
 		fmt.Println()
-		LoginProfile(browser, profileDir)
-		return
+		return LoginProfile(browser, profileDir)
 	}
 
 	fmt.Printf("Found a ChatGPT session (%d cookies). Opening it in %s…\n", len(cookies), browser)
-	if err := importProfile(browser, profileDir, cookies); err != nil {
-		log.Fatal(err)
-	}
+	return importProfile(browser, profileDir, cookies)
 }
 
 func importProfile(browser, profileDir string, cookies []browsers.Cookie) error {
@@ -70,7 +64,7 @@ func importProfile(browser, profileDir string, cookies []browsers.Cookie) error 
 	ctx, ctxCancel := chromedp.NewContext(allocatorCtx, chromedp.WithErrorf(suppressChromedpNoise))
 	var once sync.Once
 	stop := func() {
-		once.Do(func() { stopBrowser(ctx, ctxCancel, allocCancel, profileDir) })
+		once.Do(func() { config.CloseBrowser(ctx, ctxCancel, allocCancel, profileDir) })
 	}
 	defer stop()
 
@@ -95,7 +89,9 @@ func importProfile(browser, profileDir string, cookies []browsers.Cookie) error 
 		fmt.Println("Session imported. ChatGPT is ready in this window.")
 		fmt.Println("Press Enter to save and close the browser.")
 	}
-	waitEnter()
+	if err := waitEnter(); err != nil {
+		return err
+	}
 	stop()
 	fmt.Println("Configuration saved.")
 	return nil

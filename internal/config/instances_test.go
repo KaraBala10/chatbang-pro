@@ -3,7 +3,9 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestInstanceProfileDirBesideMainProfile(t *testing.T) {
@@ -102,5 +104,53 @@ func TestAcquireChatProfileUsesMainThenExtraSlot(t *testing.T) {
 func TestInstancePIDAliveCurrentProcess(t *testing.T) {
 	if !instancePIDAlive(os.Getpid()) {
 		t.Fatal("current pid should be alive")
+	}
+}
+
+func TestEnsureInstanceProfileRefreshesNewerLogin(t *testing.T) {
+	root := t.TempDir()
+	base := filepath.Join(root, "main")
+	inst := instanceProfileDir(base, 1)
+	write := func(profile, body string, age time.Duration) {
+		t.Helper()
+		path := filepath.Join(profile, "Default", "Cookies")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		when := time.Now().Add(-age)
+		if err := os.Chtimes(path, when, when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want string) {
+		t.Helper()
+		if err := ensureInstanceProfile(base, inst); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := os.ReadFile(filepath.Join(inst, "Default", "Cookies"))
+		if string(got) != want {
+			t.Fatalf("cookies = %q, want %q", got, want)
+		}
+	}
+	write(base, "first", 3*time.Hour)
+	check("first")
+	write(inst, "own", 2*time.Hour)
+	check("own")
+	write(base, "relogin", time.Hour)
+	check("relogin")
+}
+
+func TestAcquireChatProfileReportsMissingSetup(t *testing.T) {
+	stateDir := t.TempDir()
+	base := filepath.Join(stateDir, "main")
+	if _, err := AcquireChatProfile(stateDir, base); err != nil {
+		t.Fatal(err)
+	}
+	_, err := AcquireChatProfile(stateDir, base)
+	if err == nil || !strings.Contains(err.Error(), "--config") {
+		t.Fatalf("err = %v, want the setup hint", err)
 	}
 }

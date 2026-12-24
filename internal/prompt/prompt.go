@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -17,6 +18,78 @@ const (
 	prefix      = "> "
 	placeholder = "Ask anything… (type exit to quit)"
 )
+
+var (
+	stdinOnce   sync.Once
+	stdinReader *bufio.Reader
+
+	rawMu    sync.Mutex
+	rawState *term.State
+)
+
+// readPlainLine reads one line of any length from piped input. The reader is
+// shared between calls: a new one each time would drop the lines it buffered.
+func readPlainLine() (string, error) {
+	stdinOnce.Do(func() { stdinReader = bufio.NewReader(os.Stdin) })
+	return readLineFrom(stdinReader)
+}
+
+func readLineFrom(r *bufio.Reader) (string, error) {
+	line, err := r.ReadString('\n')
+	if err != nil && line == "" {
+		return "", err
+	}
+	return strings.TrimRight(line, "\r\n"), nil
+}
+
+// RestoreTerminal leaves raw mode if a prompt is being read. Safe to call any time.
+func RestoreTerminal() {
+	rawMu.Lock()
+	defer rawMu.Unlock()
+	if rawState != nil {
+		_ = term.Restore(int(os.Stdin.Fd()), rawState)
+		rawState = nil
+	}
+}
+
+// escapeFilter drops terminal escape sequences (arrow keys, Home, Delete, …).
+type escapeFilter int
+
+const (
+	escNone escapeFilter = iota
+	escStart
+	escCSI
+	escSS3
+)
+
+// skip reports whether r is part of an escape sequence.
+func (e *escapeFilter) skip(r rune) bool {
+	switch *e {
+	case escStart:
+		switch r {
+		case '[':
+			*e = escCSI
+			return true
+		case 'O':
+			*e = escSS3
+			return true
+		}
+		*e = escNone
+	case escCSI:
+		if r >= 0x40 && r <= 0x7e {
+			*e = escNone
+		}
+		return true
+	case escSS3:
+		*e = escNone
+		return true
+	}
+	if r == 27 {
+		*e = escStart
+		return true
+	}
+	return false
+}
 
 func readRuneFromStdin() (rune, error) {
 	buf := make([]byte, 0, utf8.UTFMax)
@@ -42,35 +115,25 @@ func readRuneFromStdin() (rune, error) {
 func ReadLine() (string, error) {
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
-		scanner := bufio.NewScanner(os.Stdin)
-		if !scanner.Scan() {
-			if err := scanner.Err(); err != nil {
-				return "", err
-			}
-			return "", io.EOF
-		}
-		return scanner.Text(), nil
+		return readPlainLine()
 	}
 
 	oldState, err := term.MakeRaw(fd)
 	if err != nil {
-		scanner := bufio.NewScanner(os.Stdin)
 		fmt.Print(prefix)
-		if !scanner.Scan() {
-			if scanErr := scanner.Err(); scanErr != nil {
-				return "", scanErr
-			}
-			return "", io.EOF
-		}
-		return scanner.Text(), nil
+		return readPlainLine()
 	}
-	defer term.Restore(fd, oldState)
+	rawMu.Lock()
+	rawState = oldState
+	rawMu.Unlock()
+	defer RestoreTerminal()
 
 	fmt.Print(prefix)
 	fmt.Print("\x1b[2m" + placeholder + "\x1b[0m")
 
 	var line []rune
 	placeholderVisible := true
+	var esc escapeFilter
 
 	redraw := func() {
 		fmt.Print("\r" + prefix + "\x1b[K")
@@ -82,6 +145,9 @@ func ReadLine() (string, error) {
 		if err != nil {
 			fmt.Println()
 			return "", err
+		}
+		if esc.skip(r) {
+			continue
 		}
 
 		switch r {
@@ -125,16 +191,16 @@ func ReadLine() (string, error) {
 	}
 }
 
-// Loop reads prompts until EOF, empty lines are skipped, and isExit returns true.
-func Loop(isExit func(string) bool, onPrompt func(string)) {
+// Loop reads prompts until EOF, an exit command, or an error from onPrompt.
+// Empty lines are skipped.
+func Loop(isExit func(string) bool, onPrompt func(string) error) error {
 	for {
 		line, err := ReadLine()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return
+				return nil
 			}
-			fmt.Fprintln(os.Stderr, "prompt:", err)
-			return
+			return fmt.Errorf("prompt: %w", err)
 		}
 
 		prompt := strings.TrimSpace(line)
@@ -142,8 +208,10 @@ func Loop(isExit func(string) bool, onPrompt func(string)) {
 			continue
 		}
 		if isExit(prompt) {
-			return
+			return nil
 		}
-		onPrompt(prompt)
+		if err := onPrompt(prompt); err != nil {
+			return err
+		}
 	}
 }

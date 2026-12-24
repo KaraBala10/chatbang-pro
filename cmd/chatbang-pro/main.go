@@ -9,5 +9,5 @@ import (
 var version = "dev"
 
 func main() {
-	app.Run(version, os.Args)
+	os.Exit(app.Run(version, os.Args))
 }

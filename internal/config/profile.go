@@ -145,6 +145,55 @@ func pidsUsingProfile(profileDir string) []int {
 	return pids
 }
 
+// orphanedBrowser reports whether pids belong to a browser that chatbang-pro
+// started and whose chatbang-pro is gone (killed, crashed, terminal closed).
+// A browser the user opened has no debugging port and is never matched.
+func orphanedBrowser(pids []int) bool {
+	found := false
+	for _, pid := range pids {
+		cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
+		if err != nil || bytes.Contains(cmdline, []byte("--type=")) {
+			continue
+		}
+		if !bytes.Contains(cmdline, []byte("--remote-debugging-port=0")) {
+			return false
+		}
+		if startedByChatbang(pid) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// startedByChatbang walks up the parents, since browsers may start via wrappers.
+func startedByChatbang(pid int) bool {
+	for range 8 {
+		pid = parentPID(pid)
+		if pid <= 1 {
+			return false
+		}
+		if instancePIDAlive(pid) {
+			return true
+		}
+	}
+	return false
+}
+
+func parentPID(pid int) int {
+	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return 0
+	}
+	// The command name is in parentheses and may contain spaces.
+	fields := strings.Fields(string(data[bytes.LastIndexByte(data, ')')+1:]))
+	if len(fields) < 2 {
+		return 0
+	}
+	ppid, _ := strconv.Atoi(fields[1])
+	return ppid
+}
+
 func hasUserDataDir(cmdline []byte, profileDir string) bool {
 	needle := []byte("--user-data-dir=" + profileDir)
 	i := bytes.Index(cmdline, needle)

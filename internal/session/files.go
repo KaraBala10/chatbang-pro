@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,12 +24,13 @@ type savedFile struct {
 }
 
 var (
-	safeFilename         = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
-	sandboxPathRe        = regexp.MustCompile(`sandbox:/mnt/data/[^\s\)\]\>"']+`)
-	sandboxMarkdownLink  = regexp.MustCompile(`(?i)\[[^\]]*\]\(\s*sandbox:/mnt/data/[^)]+\)`)
-	sandboxBareLink      = regexp.MustCompile(`sandbox:/mnt/data/\S+`)
-	filePlaceholder      = regexp.MustCompile(`\{\{file:([^}]+)\}\}`)
-	codeInterpreterLine  = regexp.MustCompile(`(?i)(/mnt/data/|pathlib|write_text|open\s*\(|Path\s*\(|encoding\s*=\s*["']utf)`)
+	blankLines          = regexp.MustCompile(`\n[ \t]*\n(?:[ \t]*\n)+`)
+	safeFilename        = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
+	sandboxPathRe       = regexp.MustCompile(`sandbox:/mnt/data/[^\s\)\]\>"']+`)
+	sandboxMarkdownLink = regexp.MustCompile(`(?i)\[[^\]]*\]\(\s*sandbox:/mnt/data/[^)]+\)`)
+	sandboxBareLink     = regexp.MustCompile(`sandbox:/mnt/data/\S+`)
+	filePlaceholder     = regexp.MustCompile(`\{\{file:([^}]+)\}\}`)
+	codeInterpreterLine = regexp.MustCompile(`(?i)(/mnt/data/|pathlib|write_text|open\s*\(|Path\s*\(|encoding\s*=\s*["']utf)`)
 )
 
 type fileMeta struct {
@@ -37,10 +39,10 @@ type fileMeta struct {
 }
 
 type assistantFileRefs struct {
-	MessageID     string   `json:"messageId"`
-	SandboxPaths  []string `json:"sandboxPaths"`
-	FileIDs       []string `json:"fileIds"`
-	DownloadURLs  []string `json:"downloadUrls"`
+	MessageID    string   `json:"messageId"`
+	SandboxPaths []string `json:"sandboxPaths"`
+	FileIDs      []string `json:"fileIds"`
+	DownloadURLs []string `json:"downloadUrls"`
 }
 
 func uniqueStrings(in []string) []string {
@@ -76,6 +78,9 @@ func extractSandboxPaths(text string) []string {
 	}
 	var out []string
 	for _, m := range sandboxPathRe.FindAllString(text, -1) {
+		if plain, err := url.PathUnescape(m); err == nil {
+			m = plain // links write "my file.txt" as my%20file.txt
+		}
 		if validSandboxPath(m) {
 			out = append(out, strings.TrimSpace(m))
 		}
@@ -105,7 +110,7 @@ func cleanFileAttachmentText(text string) string {
 	text = sandboxMarkdownLink.ReplaceAllString(text, "")
 	text = sandboxBareLink.ReplaceAllString(text, "")
 	text = filePlaceholder.ReplaceAllString(text, "")
-	text = strings.TrimSpace(text)
+	text = strings.TrimSpace(blankLines.ReplaceAllString(text, "\n\n"))
 
 	if looksLikeCodeInterpreterOutput(text) {
 		var kept []string
@@ -231,13 +236,17 @@ func scrapeAssistantFileRefs(ctx context.Context) assistantFileRefs {
 				for (const u of chatbangExtractDownloadURLs(card)) addURL(u);
 			}
 		}
+		for (const card of chatbangFileCards(root)) {
+			refs.messageId = card.id;
+			addPath(card.path);
+		}
 		const blob = (root.innerText || "") + "\n" + (root.innerHTML || "");
 		for (const m of blob.matchAll(/sandbox:\/mnt\/data\/[^\s"'<>)\]]+/g)) addPath(m[0]);
 		for (const m of blob.matchAll(/\{\{file:([^}]+)\}\}/g)) addID(m[1]);
-		for (const m of blob.matchAll(/\/backend-api\/conversation\/[^"'\\s]+?\/interpreter\/download\?[^"'\\s<>]+/g)) {
+		for (const m of blob.matchAll(/\/backend-api\/conversation\/[^"'\s]+?\/interpreter\/download\?[^"'\s<>]+/g)) {
 			try { addURL(new URL(m[0], location.origin).href); } catch (e) {}
 		}
-		for (const m of blob.matchAll(/\/backend-api\/estuary\/content\?[^"'\\s<>]+/g)) {
+		for (const m of blob.matchAll(/\/backend-api\/estuary\/content\?[^"'\s<>]+/g)) {
 			try { addURL(new URL(m[0], location.origin).href); } catch (e) {}
 		}
 		return refs;
@@ -585,7 +594,7 @@ func fetchSandboxFromFileCard(ctx context.Context, wantBase, sandboxPath string)
 		};
 		const nameFromDisposition = (r) => {
 			const disp = r.headers.get("content-disposition") || "";
-			let m = disp.match(/filename\\*=UTF-8''([^;]+)/i);
+			let m = disp.match(/filename\*=UTF-8''([^;]+)/i);
 			if (m) return decodeURIComponent(m[1]);
 			m = disp.match(/filename="?([^";]+)"?/i);
 			return m ? m[1] : "";
@@ -644,6 +653,7 @@ func downloadSandboxAPI(ctx context.Context, conversationID, messageID, path str
 	}
 	js := fmt.Sprintf(`(async () => {
 		%s
+		%s
 		const [conversationId, messageId, sandboxPath] = %s;
 		const headers = await chatbangAuthHeaders();
 		const params = new URLSearchParams({ message_id: messageId, sandbox_path: sandboxPath });
@@ -686,7 +696,7 @@ func downloadSandboxAPI(ctx context.Context, conversationID, messageID, path str
 			return { error: "no download_url" };
 		}
 		return { data: toB64(bytes), name: nameFromDisposition() || "" };
-	})()`, jsChatGPTAuth, string(args))
+	})()`, jsChatGPTAuth, jsFileDownloadHelpers, string(args))
 	var out struct {
 		Data  string `json:"data"`
 		Name  string `json:"name"`
@@ -907,14 +917,16 @@ func (s *Session) tryCollectFiles(turn parsedTurn, replyText string, seen, seenI
 		if ok {
 			*files = append(*files, f)
 			added++
-			fmt.Fprintf(os.Stderr, "Saved file: %s\n", f.Path)
+			if !s.live.active() {
+				fmt.Fprintf(os.Stderr, "Saved file: %s\n", f.Path)
+			}
 		}
 	}
 
 	refs := scrapeAssistantFileRefs(s.ctx)
-	messageID := turn.MessageID
+	messageID := refs.MessageID
 	if messageID == "" {
-		messageID = refs.MessageID
+		messageID = turn.MessageID
 	}
 	convID := s.conversationID(s.ctx)
 	downloadURLs := uniqueStrings(refs.DownloadURLs)

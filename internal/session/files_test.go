@@ -16,6 +16,16 @@ func TestExtractSandboxPaths(t *testing.T) {
 	}
 }
 
+func TestSandboxNamesWithSpaces(t *testing.T) {
+	text := "Ready.\n\n[Get it](sandbox:/mnt/data/my%20list.txt)\n\nBye."
+	if got := extractSandboxPaths(text); len(got) != 1 || got[0] != "sandbox:/mnt/data/my list.txt" {
+		t.Fatalf("got %q", got)
+	}
+	if got := cleanFileAttachmentText(text); got != "Ready.\n\nBye." {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestParseConversationSSESandbox(t *testing.T) {
 	raw := `data: {"message":{"id":"msg-abc","author":{"role":"assistant"},"content":{"content_type":"text","parts":["Here you go sandbox:/mnt/data/list.txt"]}}}`
 	got := parseConversationSSE(raw)

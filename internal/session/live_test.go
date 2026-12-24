@@ -42,10 +42,10 @@ func TestLivePingReplyAndURL(t *testing.T) {
 		known[id] = true
 	}
 	baseline, _ := evaluateResponseStatus(ctx)
-	if err := submitPrompt(ctx, "ping"); err != nil {
+	if err := submitPrompt(ctx, "ping", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	text, _, err := waitForResponse(ctx, false, baseline, new(string), nil)
+	text, _, err := waitForResponse(ctx, false, baseline, new(string), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,10 +86,10 @@ func TestLivePingReplyAndURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	baseline, _ = evaluateResponseStatus(ctx)
-	if err := submitPrompt(ctx, "how are you?"); err != nil {
+	if err := submitPrompt(ctx, "how are you?", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	text, _, err = waitForResponse(ctx, false, baseline, new(string), nil)
+	text, _, err = waitForResponse(ctx, false, baseline, new(string), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

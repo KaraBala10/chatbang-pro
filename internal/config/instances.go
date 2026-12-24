@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,18 +14,20 @@ import (
 
 const maxChatInstances = 8
 
+var errSlotBusy = errors.New("profile slot is in use")
+
 var profileSeedSkipDirs = map[string]bool{
-	"Cache":              true,
-	"Code Cache":         true,
-	"GPUCache":           true,
-	"DawnGraphiteCache":  true,
-	"DawnWebGPUCache":    true,
-	"ShaderCache":        true,
-	"GrShaderCache":      true,
-	"Service Worker":     true,
-	"SingletonLock":      true,
-	"SingletonSocket":    true,
-	"SingletonCookie":    true,
+	"Cache":             true,
+	"Code Cache":        true,
+	"GPUCache":          true,
+	"DawnGraphiteCache": true,
+	"DawnWebGPUCache":   true,
+	"ShaderCache":       true,
+	"GrShaderCache":     true,
+	"Service Worker":    true,
+	"SingletonLock":     true,
+	"SingletonSocket":   true,
+	"SingletonCookie":   true,
 }
 
 // InstanceRecord tracks one running chatbang-pro process.
@@ -114,10 +117,16 @@ func AcquireChatProfile(stateDir, baseProfile string) (*ChatInstance, error) {
 
 		trySlot := func(slot int, profile string) error {
 			if profileSlotReserved(instances, slot) {
-				return fmt.Errorf("slot reserved")
+				return errSlotBusy
 			}
-			if len(pidsUsingProfile(profile)) > 0 {
-				return fmt.Errorf("profile busy")
+			if pids := pidsUsingProfile(profile); len(pids) > 0 {
+				if !orphanedBrowser(pids) {
+					return errSlotBusy
+				}
+				fmt.Fprintln(os.Stderr, "Cleaning up a browser left behind by an earlier chatbang-pro…")
+				if err := PrepareProfile(profile); err != nil {
+					return errSlotBusy
+				}
 			}
 			if slot > 0 {
 				if err := ensureInstanceProfile(base, profile); err != nil {
@@ -141,13 +150,13 @@ func AcquireChatProfile(stateDir, baseProfile string) (*ChatInstance, error) {
 			return nil
 		}
 
-		if err := trySlot(0, base); err == nil {
-			return nil
+		if err := trySlot(0, base); err == nil || !errors.Is(err, errSlotBusy) {
+			return err
 		}
 		for slot := 1; slot <= maxChatInstances; slot++ {
 			profile := instanceProfileDir(base, slot)
-			if err := trySlot(slot, profile); err == nil {
-				return nil
+			if err := trySlot(slot, profile); err == nil || !errors.Is(err, errSlotBusy) {
+				return err
 			}
 		}
 		return fmt.Errorf("up to %d chatbang-pro instances are already running; use --instances to check", maxChatInstances)
@@ -265,8 +274,8 @@ func ensureInstanceProfile(baseProfile, instProfile string) error {
 	}
 	marker := filepath.Join(instProfile, ".seeded_from")
 	if data, err := os.ReadFile(marker); err == nil && strings.TrimSpace(string(data)) == baseProfile {
-		if fileExists(filepath.Join(instProfile, "Default", "Cookies")) {
-			return nil
+		if cookiesPath(instProfile) != "" {
+			return refreshInstanceCookies(baseProfile, instProfile)
 		}
 	}
 	srcDefault := filepath.Join(baseProfile, "Default")
@@ -280,6 +289,45 @@ func ensureInstanceProfile(baseProfile, instProfile string) error {
 	_ = copyProfileFile(filepath.Join(baseProfile, "Local State"), filepath.Join(instProfile, "Local State"))
 	_ = copyProfileFile(filepath.Join(baseProfile, "First Run"), filepath.Join(instProfile, "First Run"))
 	return os.WriteFile(marker, []byte(baseProfile), 0o644)
+}
+
+// cookiesPath returns the profile's cookie database relative to its root.
+func cookiesPath(profile string) string {
+	for _, rel := range []string{filepath.Join("Default", "Network", "Cookies"), filepath.Join("Default", "Cookies")} {
+		if fileExists(filepath.Join(profile, rel)) {
+			return rel
+		}
+	}
+	return ""
+}
+
+// refreshInstanceCookies copies the main profile's login into an already seeded
+// instance when it is newer, so a fresh --config login reaches every slot.
+func refreshInstanceCookies(baseProfile, instProfile string) error {
+	rel := cookiesPath(baseProfile)
+	if rel == "" {
+		return nil
+	}
+	src, dst := filepath.Join(baseProfile, rel), filepath.Join(instProfile, rel)
+	srcInfo, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if dstInfo, err := os.Stat(dst); err == nil && !srcInfo.ModTime().After(dstInfo.ModTime()) {
+		return nil
+	}
+	for _, side := range []string{"-journal", "-wal", "-shm"} {
+		// A leftover journal would be replayed onto the new database.
+		if err := os.Remove(dst + side); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	for _, side := range []string{"", "-journal", "-wal", "-shm"} {
+		if err := copyProfileFile(src+side, dst+side); err != nil {
+			return err
+		}
+	}
+	return copyProfileFile(filepath.Join(baseProfile, "Local State"), filepath.Join(instProfile, "Local State"))
 }
 
 func copyProfileTree(src, dst string) error {

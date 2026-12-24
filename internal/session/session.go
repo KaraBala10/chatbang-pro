@@ -6,11 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/chromedp/cdproto/browser"
@@ -23,6 +24,11 @@ import (
 )
 
 var errStopped = errors.New("generation stopped")
+
+var turnActive atomic.Bool
+
+// InTurn reports whether a prompt is being answered; RunTurn handles Ctrl+C then.
+func InTurn() bool { return turnActive.Load() }
 
 // Session drives a Chromium tab for one ChatGPT conversation target.
 type Session struct {
@@ -40,10 +46,25 @@ type Session struct {
 	convURL     string
 	capture     *conversationCapture
 	stopOnce    sync.Once
+	interrupts  chan struct{}
+	live        *livePrinter // set while a reply is shown on a terminal
 }
 
 // New opens a browser session and waits until the chat page is ready.
 func New(browser, profileDir, imagesDir, filesDir string, headless bool, chatTarget string) (*Session, error) {
+	s, err := newSession(browser, profileDir, imagesDir, filesDir, headless, chatTarget)
+	if err != nil {
+		if s != nil {
+			s.Close()
+		}
+		return nil, err
+	}
+	return s, nil
+}
+
+// newSession is New, but on an error it also returns the session if the browser
+// is running, so that the page can be examined.
+func newSession(browser, profileDir, imagesDir, filesDir string, headless bool, chatTarget string) (*Session, error) {
 	if err := config.OpenProfile(profileDir); err != nil {
 		return nil, err
 	}
@@ -51,10 +72,9 @@ func New(browser, profileDir, imagesDir, filesDir string, headless bool, chatTar
 		context.Background(),
 		config.AllocatorOptions(browser, profileDir, headless)...,
 	)
-	s := &Session{allocCtx: allocCtx, allocCancel: allocCancel, chatURL: chatTarget, profileDir: profileDir, imagesDir: imagesDir, filesDir: filesDir, knownChats: map[string]bool{}}
+	s := &Session{allocCtx: allocCtx, allocCancel: allocCancel, chatURL: chatTarget, profileDir: profileDir, imagesDir: imagesDir, filesDir: filesDir, knownChats: map[string]bool{}, interrupts: make(chan struct{}, 1)}
 	if err := s.openTab(); err != nil {
-		s.Close()
-		return nil, err
+		return s, err
 	}
 	return s, nil
 }
@@ -62,58 +82,124 @@ func New(browser, profileDir, imagesDir, filesDir string, headless bool, chatTar
 // Close shuts down the browser session.
 func (s *Session) Close() {
 	s.stopOnce.Do(func() {
-		stopBrowser(s.ctx, s.ctxCancel, s.allocCancel, s.profileDir)
+		config.CloseBrowser(s.ctx, s.ctxCancel, s.allocCancel, s.profileDir)
 		s.ctx = nil
 		s.ctxCancel = nil
 		s.allocCancel = nil
 	})
 }
 
+// Open leaves the current conversation and shows a new chat at chatURL.
+func (s *Session) Open(chatURL string) error {
+	s.chatURL, s.convURL, s.statusLine, s.shownChat = chatURL, "", "", false
+	select { // an Interrupt that came just after the last reply finished
+	case <-s.interrupts:
+	default:
+	}
+	if err := chromedp.Run(s.ctx, chromedp.Navigate(chatURL)); err != nil {
+		return err
+	}
+	if err := waitForChatReady(s.ctx, chatURL); err != nil {
+		return err
+	}
+	s.snapshotChats()
+	return nil
+}
+
+// Alive reports whether the browser still responds.
+func (s *Session) Alive() bool {
+	if s.ctx == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+	defer cancel()
+	var ok bool
+	return chromedp.Run(ctx, chromedp.Evaluate(`true`, &ok)) == nil && ok
+}
+
+// Interrupt stops the reply being written, like Ctrl+C does.
+func (s *Session) Interrupt() {
+	select {
+	case s.interrupts <- struct{}{}:
+	default:
+	}
+}
+
 // RunTurn sends one prompt and prints the assistant reply to stdout.
-func (s *Session) RunTurn(prompt string) {
+// After an error, Recoverable tells whether the session can take another prompt.
+func (s *Session) RunTurn(prompt string, files []string) error {
+	turnActive.Store(true)
+	defer turnActive.Store(false)
 	fmt.Fprintln(os.Stderr, "[Thinking...]")
 
+	s.live = nil
+	if s.capture != nil {
+		var onText func(id, text string, whole bool)
+		if stdoutIsTTY() {
+			s.live = newLivePrinter(os.Stdout, replyWidth(), replyHeight(), renderTerminalMarkdown)
+			onText = s.live.update
+		}
+		s.capture.setOnText(onText)
+	}
+	// Close a block that an error left open.
+	defer func() { s.live.finish("") }()
+
 	if err := ensureCustomGPTPage(s.ctx, s.chatURL, chaturl.CustomGPTPathPrefix(s.chatURL)); err != nil {
-		fatalChatErr(err)
+		return describeChatErr(err)
 	}
 
-	result, _, err := s.runTurn(prompt)
+	if len(files) > 0 {
+		staged, cleanup, err := s.stageFiles(files)
+		if err != nil {
+			return errAttach{err.Error()}
+		}
+		defer cleanup()
+		files = staged
+	}
+	result, _, err := s.runTurn(prompt, files)
 	if errors.Is(err, errStopped) {
 		s.afterStop()
-		if len(result) > 0 {
+		if !s.live.finish(string(result)) && len(result) > 0 {
 			fmt.Print(formatReplyBlock(string(result)))
 		}
 		s.announceConversationURL()
-		return
+		return nil
 	}
 	if err != nil {
-		if sendFailed(err) {
-			fmt.Fprintln(os.Stderr, err)
-			return
-		}
-		fatalChatErr(err)
+		return describeChatErr(err)
 	}
-	fmt.Print(formatReplyBlock(string(result)))
+	if !s.live.finish(string(result)) {
+		fmt.Print(formatReplyBlock(string(result)))
+	}
 	s.announceConversationURL()
+	return nil
 }
 
-func sendFailed(err error) bool {
+// Recoverable reports whether another prompt can be sent after err.
+func Recoverable(err error) bool {
 	if err == nil {
 		return false
 	}
+	if errors.As(err, &errNoAnswer{}) || errors.As(err, &errAttach{}) {
+		return true
+	}
 	msg := err.Error()
 	return strings.Contains(msg, "could not send prompt") ||
-		strings.Contains(msg, "composer not ready") ||
+		strings.Contains(msg, "could not fill") ||
 		strings.Contains(msg, "rate-limiting") ||
-		strings.Contains(msg, "no conversation url")
+		strings.Contains(msg, "no conversation url") ||
+		strings.Contains(msg, "did not start a reply")
 }
 
-func (s *Session) runTurn(prompt string) ([]byte, int, error) {
-	stop, cancel := watchInterrupt(s.ctx)
+func (s *Session) runTurn(prompt string, attach []string) ([]byte, int, error) {
+	stop, cancel := watchInterrupt(s.ctx, s.interrupts, s.live)
 	defer cancel()
 
 	baseline, _ := evaluateResponseStatus(s.ctx)
-	turn, captured, err := s.submitAndCapture(prompt, baseline, stop)
+	turn, captured, err := s.submitAndCapture(prompt, attach, baseline, stop)
+	if errors.Is(err, errStopped) { // before anything was sent
+		return nil, 0, err
+	}
 	if err != nil {
 		return nil, 0, err
 	}
@@ -124,7 +210,7 @@ func (s *Session) runTurn(prompt string) ([]byte, int, error) {
 		text = turn.Text
 		peak = max(len(turn.Text), 1)
 	} else {
-		raw, p, waitErr := waitForResponse(s.ctx, looksLikeImagePrompt(prompt), baseline, &s.statusLine, stop)
+		raw, p, waitErr := waitForResponse(s.ctx, looksLikeImagePrompt(prompt), baseline, &s.statusLine, s.live, stop)
 		peak = p
 		text = string(raw)
 		err = waitErr
@@ -144,7 +230,7 @@ func (s *Session) runTurn(prompt string) ([]byte, int, error) {
 		return out, max(peak, len(text), 1), errStopped
 	}
 	after, _ := readResponseStatus(s.ctx, baseline)
-	if needsCopyMerge(text, after) {
+	if !turn.exact && needsCopyMerge(text, after) {
 		if copied := copyAssistantReply(s.ctx); copied != "" {
 			text = keepFullerText(text, copied)
 		}
@@ -183,23 +269,26 @@ func (s *Session) runTurn(prompt string) ([]byte, int, error) {
 	return out, max(peak, len(text), 1), nil
 }
 
-func (s *Session) submitAndCapture(prompt string, baseline responseStatus, stop <-chan struct{}) (parsedTurn, bool, error) {
+func (s *Session) submitAndCapture(prompt string, files []string, baseline responseStatus, stop <-chan struct{}) (parsedTurn, bool, error) {
 	if err := s.ensureComposerReady(); err != nil {
 		return parsedTurn{}, false, err
 	}
 	pending := s.beginCapture()
-	err := submitPrompt(s.ctx, prompt)
+	err := submitPrompt(s.ctx, prompt, files, stop)
 	if isSessionDead(err) {
 		if recErr := s.recover(); recErr != nil {
 			return parsedTurn{}, false, recErr
 		}
 		pending = s.beginCapture()
-		err = submitPrompt(s.ctx, prompt)
+		err = submitPrompt(s.ctx, prompt, files, stop)
+	}
+	if errors.Is(err, errStopped) {
+		return parsedTurn{}, false, err
 	}
 	if err != nil && strings.Contains(err.Error(), "could not send prompt") {
 		if recErr := s.reloadConversation(); recErr == nil {
 			pending = s.beginCapture()
-			err = submitPrompt(s.ctx, prompt)
+			err = submitPrompt(s.ctx, prompt, files, stop)
 		}
 	}
 	if err != nil {
@@ -214,7 +303,7 @@ func (s *Session) submitAndCapture(prompt string, baseline responseStatus, stop 
 	if pending == nil {
 		return parsedTurn{}, false, nil
 	}
-	turn, ok := s.capture.wait(s.ctx, pending, baseline, &s.statusLine, looksLikeImagePrompt(prompt), stop)
+	turn, ok := s.capture.wait(s.ctx, pending, baseline, &s.statusLine, s.live, looksLikeImagePrompt(prompt), stop)
 	return turn, ok, nil
 }
 
@@ -232,7 +321,9 @@ func (s *Session) collectImages(turn parsedTurn) []savedImage {
 		}
 		if ok {
 			images = append(images, img)
-			fmt.Fprintf(os.Stderr, "Saved image: %s\n", img.Path)
+			if !s.live.active() { // else it would land inside the reply
+				fmt.Fprintf(os.Stderr, "Saved image: %s\n", img.Path)
+			}
 			openSavedImage(img.Path)
 		}
 	}
@@ -294,7 +385,11 @@ func (s *Session) collectImages(turn parsedTurn) []savedImage {
 				}
 			}
 		}
-		for _, id := range turn.AssetIDs {
+		ids := turn.AssetIDs
+		if s.capture != nil {
+			ids = uniqueStrings(append(append([]string{}, ids...), s.capture.imageFileIDs()...))
+		}
+		for _, id := range ids {
 			u := fetchFileDownloadURL(s.ctx, id)
 			if u == "" {
 				continue
@@ -345,9 +440,9 @@ func (s *Session) beginCapture() *pendingConv {
 }
 
 // LoginProfile opens a visible browser for first-time setup.
-func LoginProfile(browser, profileDir string) {
+func LoginProfile(browser, profileDir string) error {
 	if err := config.PrepareProfile(profileDir); err != nil {
-		log.Fatal(err)
+		return err
 	}
 
 	fmt.Println("Opening browser for ChatGPT setup...")
@@ -359,12 +454,12 @@ func LoginProfile(browser, profileDir string) {
 	ctx, ctxCancel := chromedp.NewContext(allocatorCtx, chromedp.WithErrorf(suppressChromedpNoise))
 	var once sync.Once
 	stop := func() {
-		once.Do(func() { stopBrowser(ctx, ctxCancel, allocCancel, profileDir) })
+		once.Do(func() { config.CloseBrowser(ctx, ctxCancel, allocCancel, profileDir) })
 	}
 	defer stop()
 
 	if err := chromedp.Run(ctx, chromedp.Navigate(chaturl.DefaultURL)); err != nil {
-		log.Fatalf("Could not open ChatGPT in browser: %v", err)
+		return fmt.Errorf("could not open ChatGPT in browser: %w", err)
 	}
 
 	fmt.Println()
@@ -372,17 +467,21 @@ func LoginProfile(browser, profileDir string) {
 	fmt.Println("  1. Log in to ChatGPT (if needed)")
 	fmt.Println("  2. Start a chat so the page is ready")
 	fmt.Println("  3. Return here and press Enter to save and close the browser")
-	waitEnter()
+	if err := waitEnter(); err != nil {
+		return err
+	}
 	stop()
 	fmt.Println("Configuration saved.")
+	return nil
 }
 
-func waitEnter() {
+func waitEnter() error {
 	fmt.Print("\nPress Enter when finished: ")
 	reader := bufio.NewReader(os.Stdin)
 	if _, err := reader.ReadString('\n'); err != nil {
-		log.Fatal(err)
+		return fmt.Errorf("setup was not confirmed: %w", err)
 	}
+	return nil
 }
 
 func (s *Session) openTab() error {
@@ -442,7 +541,7 @@ func (s *Session) announceConversationURL() {
 		return
 	}
 	link := s.conversationURL()
-	if link == "" {
+	if link == "" && !chaturl.IsTemporary(s.chatURL) {
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) && link == "" {
 			time.Sleep(100 * time.Millisecond)
@@ -475,6 +574,10 @@ func (s *Session) conversationURL() string {
 		if p := chaturl.ConversationPermalink(loc); p != "" {
 			return p
 		}
+	}
+	if chaturl.IsTemporary(s.chatURL) {
+		// Temporary chats never reach the sidebar; a new link there is another chat.
+		return ""
 	}
 	for _, id := range pageConversationIDs(s.ctx) {
 		if s.knownChats[id] {
@@ -573,26 +676,39 @@ func (s *Session) reloadConversation() error {
 	return nil
 }
 
-func submitPrompt(ctx context.Context, prompt string) error {
+func submitPrompt(ctx context.Context, prompt string, files []string, stop <-chan struct{}) error {
 	_ = dismissChatDialogs(ctx)
 	if err := dismissStaleStop(ctx); err != nil {
 		return err
 	}
 	before := pageUserCount(ctx)
+	confirm := 2 * time.Second
+	if len(files) > 0 {
+		confirm = 15 * time.Second // sending again would post the question twice
+		if err := attachFiles(ctx, files); err != nil {
+			return err
+		}
+	}
 	if err := fillPrompt(ctx, prompt); err != nil {
 		return err
+	}
+	if len(files) > 0 {
+		fmt.Fprintf(os.Stderr, "[Uploading %s...]\n", fileNames(files))
+		if err := waitUploads(ctx, files, stop); err != nil {
+			return err
+		}
 	}
 	_ = waitForSendButton(ctx, sendAfterFillWait)
 	if err := sendComposer(ctx); err != nil {
 		return err
 	}
-	if promptSubmitted(ctx, prompt, before) {
+	if promptSubmitted(ctx, prompt, before, confirm) {
 		return nil
 	}
 	if err := sendComposerEnter(ctx); err != nil {
 		return err
 	}
-	if promptSubmitted(ctx, prompt, before) {
+	if promptSubmitted(ctx, prompt, before, confirm) {
 		return nil
 	}
 	if dismissChatDialogs(ctx) {
@@ -603,12 +719,20 @@ func submitPrompt(ctx context.Context, prompt string) error {
 		if err := sendComposer(ctx); err != nil {
 			return err
 		}
-		if promptSubmitted(ctx, prompt, before) {
+		if promptSubmitted(ctx, prompt, before, confirm) {
 			return nil
 		}
 		return fmt.Errorf("ChatGPT is rate-limiting (too many requests); wait a few minutes and try again")
 	}
 	return fmt.Errorf("could not send prompt to ChatGPT")
+}
+
+func fileNames(files []string) string {
+	names := make([]string, len(files))
+	for i, f := range files {
+		names[i] = filepath.Base(f)
+	}
+	return strings.Join(names, ", ")
 }
 
 func fillPrompt(ctx context.Context, prompt string) error {
@@ -619,6 +743,10 @@ func fillPrompt(ctx context.Context, prompt string) error {
 	}
 	if composerHasPrompt(shown, want) {
 		return nil
+	}
+	// Start clean, or the text is added after what the first try left behind.
+	if _, err := setComposerText(ctx, ""); err != nil {
+		return err
 	}
 	if err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
 		return input.InsertText(prompt).Do(ctx)
@@ -645,7 +773,7 @@ func setComposerText(ctx context.Context, prompt string) (string, error) {
 	}
 	js := fmt.Sprintf(`(() => {
 		`+jsComposer+`
-		const el = document.querySelector('#prompt-textarea');
+		const el = `+jsComposerEl+`;
 		if (!el) throw new Error('prompt textarea not found');
 		return setComposerText(%s);
 	})()`, promptJSON)
@@ -656,11 +784,15 @@ func setComposerText(ctx context.Context, prompt string) (string, error) {
 	return shown, nil
 }
 
+// composerHasPrompt ignores how whitespace is laid out: the composer turns line
+// breaks into paragraphs, which read back as blank lines.
 func composerHasPrompt(shown, want string) bool {
+	shown = strings.Join(strings.Fields(shown), " ")
+	want = strings.Join(strings.Fields(want), " ")
 	if want == "" {
-		return strings.TrimSpace(shown) == ""
+		return shown == ""
 	}
-	return strings.Contains(strings.TrimSpace(shown), want)
+	return strings.Contains(shown, want)
 }
 
 func dismissStaleStop(ctx context.Context) error {
@@ -700,7 +832,7 @@ func clickStopGenerating(ctx context.Context) {
 	_ = chromedp.Run(ctx, chromedp.Evaluate(js, nil))
 }
 
-func watchInterrupt(ctx context.Context) (<-chan struct{}, context.CancelFunc) {
+func watchInterrupt(ctx context.Context, requests <-chan struct{}, live *livePrinter) (<-chan struct{}, context.CancelFunc) {
 	arm, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	sigs := make(chan os.Signal, 1)
@@ -709,11 +841,15 @@ func watchInterrupt(ctx context.Context) (<-chan struct{}, context.CancelFunc) {
 		defer signal.Stop(sigs)
 		select {
 		case <-sigs:
-			fmt.Fprintln(os.Stderr, "[Stopping...]")
-			clickStopGenerating(ctx)
-			close(stopped)
+		case <-requests:
 		case <-arm.Done():
+			return
 		}
+		if !live.active() {
+			fmt.Fprintln(os.Stderr, "[Stopping...]")
+		}
+		clickStopGenerating(ctx)
+		close(stopped)
 	}()
 	return stopped, cancel
 }
@@ -766,14 +902,14 @@ func sendComposer(ctx context.Context) error {
 
 func sendComposerEnter(ctx context.Context) error {
 	return chromedp.Run(ctx,
-		chromedp.Click(`#prompt-textarea`, chromedp.ByID),
-		chromedp.SendKeys(`#prompt-textarea`, kb.Enter, chromedp.ByID),
+		chromedp.Click(composerSelector, chromedp.ByQuery),
+		chromedp.SendKeys(composerSelector, kb.Enter, chromedp.ByQuery),
 	)
 }
 
 func pageUserCount(ctx context.Context) int {
 	js := `(() => {` + jsUserNodes + `
-		return userNodes.length;
+		return userTotal;
 	})()`
 	var n int
 	_ = chromedp.Run(ctx, chromedp.Evaluate(js, &n))
@@ -789,26 +925,27 @@ func pageComposerText(ctx context.Context) string {
 	return t
 }
 
-func promptSubmitted(ctx context.Context, prompt string, usersBefore int) bool {
-	deadline := time.Now().Add(2 * time.Second)
+func promptSubmitted(ctx context.Context, prompt string, usersBefore int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
 	want := strings.TrimSpace(prompt)
 	for time.Now().Before(deadline) {
 		js := `(() => {
 			` + jsComposer + jsUserNodes + `
-			return {users: userNodes.length, text: composerText()};
+			return {users: userTotal, text: composerText(), stop: isStopControl(composerButton())};
 		})()`
 		var st struct {
 			Users int    `json:"users"`
 			Text  string `json:"text"`
+			Stop  bool   `json:"stop"`
 		}
 		if err := chromedp.Run(ctx, chromedp.Evaluate(js, &st)); err != nil {
 			return false
 		}
-		if st.Users > usersBefore {
+		if st.Stop || st.Users > usersBefore {
 			return true
 		}
 		shown := strings.TrimSpace(st.Text)
-		if shown == "" || (want != "" && shown != want && !strings.Contains(shown, want)) {
+		if shown == "" || !composerHasPrompt(shown, want) {
 			return true
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -816,12 +953,9 @@ func promptSubmitted(ctx context.Context, prompt string, usersBefore int) bool {
 	return false
 }
 
-func fatalChatErr(err error) {
-	if err == nil {
-		return
-	}
+func describeChatErr(err error) error {
 	if errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "browser disconnected") {
-		log.Fatal("browser session ended unexpectedly (Chrome disconnected); restart chatbang-pro and try again")
+		return errors.New("browser session ended unexpectedly (Chrome disconnected); restart chatbang-pro and try again")
 	}
-	log.Fatal(err)
+	return err
 }

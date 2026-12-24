@@ -2,6 +2,7 @@ package session
 
 import (
 	"os"
+	"regexp"
 	"strings"
 
 	markdown "github.com/MichaelMure/go-term-markdown"
@@ -17,15 +18,42 @@ func stdoutIsTTY() bool {
 	return term.IsTerminal(int(os.Stdout.Fd()))
 }
 
+func replyHeight() int {
+	if _, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil && h > 0 {
+		return h
+	}
+	return 24
+}
+
 func replyWidth() int {
 	w := 80
-	if tw, _, err := term.GetSize(int(os.Stdout.Fd())); err == nil && tw >= 40 {
+	if tw, _, err := term.GetSize(int(os.Stdout.Fd())); err == nil && tw >= 20 {
 		w = tw
 	}
 	if w > 120 {
 		w = 120
 	}
 	return w
+}
+
+var headingLine = regexp.MustCompile(`^ {0,3}#{1,6}[ \t]+(.*?)[ \t]*#*$`)
+
+// plainHeadings turns headings into bold lines. The renderer would number them
+// ("1.0.2 Title"), which ChatGPT did not write.
+func plainHeadings(lines []string) string {
+	var out []string
+	var code codeFence
+	for _, line := range lines {
+		m := headingLine.FindStringSubmatch(line)
+		if code.contains(line) || m == nil {
+			out = append(out, line)
+			continue
+		}
+		if title := strings.TrimSpace(strings.ReplaceAll(m[1], "**", "")); title != "" {
+			out = append(out, "", "**"+title+"**", "")
+		}
+	}
+	return strings.TrimLeft(strings.Join(out, "\n"), "\n")
 }
 
 func renderTerminalMarkdown(body string) string {
@@ -38,7 +66,7 @@ func renderTerminalMarkdown(body string) string {
 		}
 		mdLines = append(mdLines, line)
 	}
-	text := strings.TrimRight(strings.Join(mdLines, "\n"), "\n")
+	text := strings.TrimRight(plainHeadings(mdLines), "\n")
 	out := text
 	if strings.TrimSpace(text) != "" {
 		if rendered := markdown.Render(text, replyWidth(), 0); len(rendered) > 0 {

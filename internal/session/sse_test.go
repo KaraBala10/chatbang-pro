@@ -40,3 +40,32 @@ func TestParseConversationSSEImageAsset(t *testing.T) {
 		t.Fatalf("assets = %#v", got.AssetIDs)
 	}
 }
+
+func TestParseConversationSSEDeltaStream(t *testing.T) {
+	raw := `data: {"p":"","o":"add","v":{"message":{"id":"t1","author":{"role":"assistant"},"recipient":"all","content":{"content_type":"thoughts"}}}}
+data: {"p":"/message/content/thoughts/0/content","o":"append","v":"secret plan"}
+data: {"v":" more"}
+data: {"p":"","o":"add","v":{"message":{"id":"c1","author":{"role":"assistant"},"recipient":"python","content":{"content_type":"code"}}}}
+data: {"v":"open('sandbox:/mnt/data/a.txt')"}
+data: {"p":"","o":"add","v":{"message":{"id":"m1","author":{"role":"assistant"},"recipient":"all","content":{"content_type":"text","parts":[""]}}}}
+data: {"p":"/message/content/parts/0","o":"append","v":"Hello"}
+data: {"v":" there"}
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":"!\n\nBye."},{"p":"/message/status","o":"replace","v":"finished_successfully"}]}
+data: {"p":"/message/status","o":"replace","v":"finished_successfully"}
+data: [DONE]
+`
+	got := parseConversationSSE(raw)
+	if got.Text != "Hello there!\n\nBye." {
+		t.Fatalf("text = %q", got.Text)
+	}
+	if got.MessageID != "m1" || len(got.SandboxPaths) != 1 {
+		t.Fatalf("got %#v", got)
+	}
+}
+
+func TestParseConversationSSEStripsCitations(t *testing.T) {
+	raw := "data: {\"v\":\"Rain today. \ue200cite\ue202turn0search0\ue201\"}\n"
+	if got := parseConversationSSE(raw); got.Text != "Rain today." {
+		t.Fatalf("text = %q", got.Text)
+	}
+}

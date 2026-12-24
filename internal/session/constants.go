@@ -20,14 +20,41 @@ const (
 	minGeneratedImageBytes = 8 * 1024
 	sendAfterFillWait      = 400 * time.Millisecond
 	composerIdleWait       = 800 * time.Millisecond
+	loginCheckDelay        = 3 * time.Second
+	loginCheckInterval     = 2 * time.Second
+	imageTextOnlyWait      = 10 * time.Second
+	maxImageRefusalLen     = 600
 )
+
+// ChatGPT serves two page layouts. The older one marks its elements with
+// data-testid. In the newer one a data-turn-key element holds a whole exchange:
+// the user's message, the answer (data-response-body), its buttons, and ads.
+
+const composerSelector = `#prompt-textarea, form[data-chatgpt-composer] [contenteditable="true"][role="textbox"]`
+
+const jsComposerEl = `document.querySelector('` + composerSelector + `')`
+
+// The newer layout removes far-away turns from the page, so counting elements
+// can miss a new turn. Count every turn seen since the page was loaded.
+const jsTurnTotal = `(list, kind) => {
+			const store = (window.__chatbangTurns = window.__chatbangTurns || {});
+			const seen = (store[kind] = store[kind] || new Set());
+			let keyed = false;
+			for (const n of list) {
+				const turn = n.closest("[data-turn-key]");
+				if (turn) { keyed = true; seen.add(turn.getAttribute("data-turn-key")); }
+			}
+			return keyed ? seen.size : list.length;
+		}`
 
 const jsAssistantNodes = `
 		let nodes = document.querySelectorAll('section[data-testid^="conversation-turn"][data-turn="assistant"]');
 		if (!nodes.length) nodes = document.querySelectorAll('section[data-turn="assistant"]');
 		if (!nodes.length) nodes = document.querySelectorAll('article[data-turn="assistant"]');
 		if (!nodes.length) nodes = document.querySelectorAll('[data-message-author-role="assistant"]');
-		if (!nodes.length) nodes = document.querySelectorAll('[data-testid="assistant-message"]');`
+		if (!nodes.length) nodes = document.querySelectorAll('[data-testid="assistant-message"]');
+		if (!nodes.length) nodes = document.querySelectorAll('[data-turn-key]:has([data-turn-activity-window], [data-response-body])');
+		const nodeTotal = (` + jsTurnTotal + `)(nodes, "assistant");`
 
 const jsReplyChrome = `
 		function isReplyChrome(text) {
@@ -58,10 +85,22 @@ const jsImageHelpers = `
 		}
 		function imageRoot(node) {
 			if (!node) return null;
-			return node.closest('section[data-testid^="conversation-turn"]') || node.closest("article") || node;
+			return node.closest('section[data-testid^="conversation-turn"]') || node.closest("article") || node.closest("[data-turn-key]") || node;
+		}
+		function isKeyedTurn(root) {
+			return !!(root && root.matches && root.matches("[data-turn-key]"));
+		}
+		// Where the reply itself lives, without the user's message and ads.
+		function replyScopes(root) {
+			if (!root) return [];
+			return isKeyedTurn(root) ? [...root.querySelectorAll("[data-response-body]")] : [root];
+		}
+		function replyImages(root) {
+			return replyScopes(root).flatMap((s) => [...s.querySelectorAll("img")]);
 		}
 		function imageGenNodes(root) {
 			if (!root) return [];
+			if (isKeyedTurn(root)) return [...root.querySelectorAll('[data-response-body] [data-testid="generated-image-gallery"]')];
 			const sel = '[class*="imagegen"], [data-testid*="image-gen"], [id^="image-"]';
 			const out = [];
 			const seen = new Set();
@@ -80,6 +119,7 @@ const jsImageHelpers = `
 		}
 		function isImageGenDone(root) {
 			if (!root) return false;
+			if (isKeyedTurn(root)) return !!root.querySelector('[data-testid="generated-image-gallery"] button');
 			if (root.querySelector('[aria-label="Edit image"], [aria-label="Share this image"], [data-testid="good-image-turn-action-button"], [data-testid="image-gen-overlay-actions"]')) return true;
 			return false;
 		}
@@ -103,7 +143,7 @@ const jsImageHelpers = `
 				if (!keys.some((k) => low.includes(k))) return;
 				if (t.length > best.length) best = t;
 			};
-			consider(root.innerText || root.textContent || "");
+			for (const s of replyScopes(root)) consider(s.innerText || s.textContent || "");
 			for (const el of imageGenNodes(root)) {
 				consider(el.innerText || el.textContent || "");
 			}
@@ -135,8 +175,31 @@ const jsImageHelpers = `
 			}
 			return isImageGenPending(root) ? "Generating image..." : "";
 		}
+		// The notice shown instead of an answer ("No response from ChatGPT…").
+		function turnError() {
+			const turns = document.querySelectorAll("[data-turn-key]");
+			const last = turns[turns.length - 1];
+			if (!last || last.querySelector("[data-response-body]")) return "";
+			const alert = last.querySelector('[role="alert"]');
+			if (!alert) return "";
+			const buttons = new Set([...alert.querySelectorAll("button")].map((b) => (b.innerText || "").trim()));
+			return (alert.innerText || "").split("\n").map((l) => l.trim()).filter((l) => l && !buttons.has(l)).join(" ");
+		}
+		function answerNodes(node) {
+			if (!node || !node.matches("[data-turn-key]")) return null;
+			const last = node.querySelectorAll('[data-local-conversation-final-assistant="true"] [data-response-body]');
+			if (last.length) return [...last];
+			const bodies = node.querySelectorAll("[data-response-body]");
+			// The body element only appears once the answer is complete.
+			return [...(bodies.length ? bodies : node.querySelectorAll("[data-chatgpt-assistant-response]"))];
+		}
 		function assistantTextWithoutImageGen(node) {
 			if (!node) return "";
+			const answers = answerNodes(node);
+			if (answers) {
+				const text = answers.map((n) => n.textContent || "").join(" ").replace(/\s+/g, " ").trim();
+				return imageGenNodes(node).length ? imageGenBlockMessage(node) : text;
+			}
 			const clone = node.cloneNode(true);
 			for (const el of imageGenNodes(clone)) el.remove();
 			const t = (clone.textContent || "").replace(/\s+/g, " ").trim();
@@ -144,6 +207,17 @@ const jsImageHelpers = `
 			if (!blocked) return t;
 			if (t.length >= blocked.length) return t;
 			return blocked;
+		}
+		function assistantDisplayText(node) {
+			if (!node) return "";
+			const answers = answerNodes(node);
+			if (answers) {
+				return answers.map((n) => n.innerText || "").join("\n\n").replace(/\n{3,}/g, "\n\n").trim() || assistantTextWithoutImageGen(node);
+			}
+			if (imageGenNodes(node).length || imageGenBlockMessage(imageRoot(node) || node)) return assistantTextWithoutImageGen(node);
+			const parts = [...node.querySelectorAll(".markdown")].filter((m) => !m.parentElement.closest(".markdown"));
+			const text = (parts.length ? parts : [node]).map((m) => m.innerText || "").join("\n\n");
+			return text.replace(/\n{3,}/g, "\n\n").trim() || assistantTextWithoutImageGen(node);
 		}
 		function imageSrcs(root) {
 			if (!root) return [];
@@ -154,26 +228,28 @@ const jsImageHelpers = `
 				seen.add(u);
 				urls.push(u);
 			};
-			for (const img of root.querySelectorAll("img")) {
+			for (const img of replyImages(root)) {
 				add(img.currentSrc || img.src || "");
 			}
-			for (const el of root.querySelectorAll("source[srcset], img[srcset]")) {
+			for (const el of isKeyedTurn(root) ? [] : root.querySelectorAll("source[srcset], img[srcset]")) {
 				const set = el.getAttribute("srcset") || "";
 				for (const part of set.split(",")) {
 					add(part.trim().split(/\s+/)[0]);
 				}
 			}
-			for (const a of root.querySelectorAll("a[href*='oaiusercontent'], a[href*='dalle'], a[href*='estuary']")) {
+			for (const a of isKeyedTurn(root) ? [] : root.querySelectorAll("a[href*='oaiusercontent'], a[href*='dalle'], a[href*='estuary']")) {
 				add(a.href);
 			}
 			return urls.filter(isGeneratedSrc);
 		}
 		function hasFinishedImage(root) {
 			if (!root) return false;
+			// The picture itself may load late or not at all; the buttons mean it exists.
+			if (isKeyedTurn(root)) return isImageGenDone(root);
 			if (isImageGenDone(root)) {
 				const urls = imageSrcs(root);
 				if (urls.length) return true;
-				for (const img of root.querySelectorAll("img")) {
+				for (const img of replyImages(root)) {
 					if ((img.naturalWidth || 0) >= 32 && (img.naturalHeight || 0) >= 32) return true;
 				}
 			}
@@ -181,7 +257,7 @@ const jsImageHelpers = `
 			if (urls.some((u) => u.includes("oaiusercontent") || u.includes("dalle") || u.includes("/backend-api/files/") || u.includes("estuary"))) {
 				return true;
 			}
-			for (const img of root.querySelectorAll("img")) {
+			for (const img of replyImages(root)) {
 				const src = img.currentSrc || img.src || "";
 				if (!isGeneratedSrc(src)) continue;
 				if (img.naturalWidth >= 200 && img.naturalHeight >= 200) return true;
@@ -193,13 +269,18 @@ const jsUserNodes = `
 		let userNodes = document.querySelectorAll('section[data-testid^="conversation-turn"][data-turn="user"]');
 		if (!userNodes.length) userNodes = document.querySelectorAll('section[data-turn="user"]');
 		if (!userNodes.length) userNodes = document.querySelectorAll('[data-message-author-role="user"]');
-		if (!userNodes.length) userNodes = document.querySelectorAll('article[data-turn="user"]');`
+		if (!userNodes.length) userNodes = document.querySelectorAll('article[data-turn="user"]');
+		if (!userNodes.length) userNodes = document.querySelectorAll('[data-conversation-role="user"]');
+		const userTotal = (` + jsTurnTotal + `)(userNodes, "user");`
 
 const jsStopVisible = `
 		function isStopVisible() {
 			const dead = (b) => !b || b.disabled || b.getAttribute('aria-disabled') === 'true';
 			const b = document.querySelector('[data-testid="stop-button"]');
 			if (b && !dead(b)) return true;
+			for (const el of document.querySelectorAll('[data-composer-primary-action]')) {
+				if (!dead(el) && el.type !== 'submit' && !el.hasAttribute('data-composer-voice-start')) return true;
+			}
 			for (const el of document.querySelectorAll('button[aria-label]')) {
 				if (dead(el)) continue;
 				const a = (el.getAttribute('aria-label') || '').toLowerCase();
@@ -208,7 +289,28 @@ const jsStopVisible = `
 			return false;
 		}`
 
-const jsIsStreaming = `
+// Button labels follow the language of the page, so in the newer layout buttons
+// are told apart by structure and icon. The copy button sits outside the answer
+// and has the same icon as the first button below the user's own message.
+const jsKeyedCopyButton = `
+		function buttonIcon(b) {
+			return [...b.querySelectorAll("svg path, svg use")].map((n) => n.getAttribute("d") || (n.getAttribute("href") || "").split("#").pop()).join("|");
+		}
+		function keyedTurnCopyButton(node) {
+			const turn = node && node.closest("[data-turn-key]");
+			if (!turn) return null;
+			const mine = '[data-user-message-bubble], [data-chatgpt-search-unit-key$=":user"]';
+			const own = turn.querySelector('[data-chatgpt-search-unit-key$=":user"] [data-markdown-copy="exclude"] button');
+			const icon = own ? buttonIcon(own) : "";
+			for (const b of turn.querySelectorAll('[data-markdown-copy="exclude"] button')) {
+				if (b.closest("[data-response-body], [data-turn-activity-window], " + mine)) continue;
+				if (b.hasAttribute("aria-haspopup") || b.hasAttribute("aria-pressed")) continue;
+				if (icon ? buttonIcon(b) === icon : b.getAttribute("aria-label") === "Copy") return b;
+			}
+			return null;
+		}`
+
+const jsIsStreaming = jsKeyedCopyButton + `
 		function isStillStreaming(node) {
 			if (!node) return false;
 			if (node.getAttribute('data-is-streaming') === 'true') return true;
@@ -218,6 +320,7 @@ const jsIsStreaming = `
 		}
 		function hasTurnCopyButton(node) {
 			if (!node) return false;
+			if (node.matches("[data-turn-key]")) return !!node.querySelector("[data-response-body]"); // only there once the answer is complete
 			const labeled = node.querySelector('[data-testid="copy-turn-action-button"], button[aria-label="Copy"], button[aria-label="Copy message"], button[title="Copy"]');
 			if (labeled && !labeled.closest("pre, code")) return true;
 			for (const b of node.querySelectorAll("button")) {
@@ -230,6 +333,7 @@ const jsIsStreaming = `
 		function isTurnThinking(node) {
 			if (!node) return false;
 			if (node.querySelector('[data-testid*="thinking"], [data-testid*="reasoning"]')) return true;
+			if (hasTurnCopyButton(node)) return false;
 			const t = (node.innerText || "").replace(/\s+/g, " ").trim().toLowerCase();
 			if (!t) return false;
 			if (t === "thinking" || t.startsWith("thinking ") || t.startsWith("thinking…")) return true;
@@ -247,6 +351,7 @@ const jsComposer = `
 				out.push(el);
 			};
 			add(document.querySelector('#composer-submit-button'));
+			add(document.querySelector('[data-composer-primary-action]'));
 			add(document.querySelector('button[data-testid="send-button"]'));
 			add(document.querySelector('button[aria-label="Send prompt"]'));
 			add(document.querySelector('button[aria-label="Send"]'));
@@ -261,6 +366,7 @@ const jsComposer = `
 			if (!b) return false;
 			if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
 			if ((b.getAttribute('data-testid') || '') === 'stop-button') return true;
+			if (b.hasAttribute('data-composer-primary-action')) return b.type !== 'submit' && !b.hasAttribute('data-composer-voice-start');
 			const a = (b.getAttribute('aria-label') || '').toLowerCase();
 			return a.includes('stop answering') || a.includes('stop streaming') || a.includes('stop generating');
 		}
@@ -270,6 +376,7 @@ const jsComposer = `
 			const t = (b.getAttribute('data-testid') || '').toLowerCase();
 			const a = (b.getAttribute('aria-label') || '').toLowerCase();
 			if (t === 'stop-button' || a.includes('stop')) return false;
+			if (b.hasAttribute('data-composer-primary-action')) return b.type === 'submit';
 			return true;
 		}
 		function composerButton() {
@@ -283,15 +390,15 @@ const jsComposer = `
 			return all[0] || null;
 		}
 		function composerText() {
-			const el = document.querySelector('#prompt-textarea');
+			const el = ` + jsComposerEl + `;
 			return ((el && (el.innerText || el.value || el.textContent)) || '').replace(/\u200b/g, '').trim();
 		}
 		function composerCanAcceptPrompt() {
-			if (!document.querySelector('#prompt-textarea')) return false;
+			if (!` + jsComposerEl + `) return false;
 			return !isStopControl(composerButton());
 		}
 		function setComposerText(text) {
-			const el = document.querySelector('#prompt-textarea');
+			const el = ` + jsComposerEl + `;
 			if (!el) return '';
 			el.focus();
 			if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
@@ -307,6 +414,16 @@ const jsComposer = `
 			sel.removeAllRanges();
 			sel.addRange(range);
 			document.execCommand('selectAll', false, null);
+			if (el.closest('form[data-chatgpt-composer]')) {
+				// Pasted text is taken literally; typed text is read as markdown
+				// and arrives with backslashes before *, _ and backticks.
+				document.execCommand('delete', false, null);
+				if (!text) return composerText();
+				const data = new DataTransfer();
+				data.setData('text/plain', text);
+				el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+				if (composerText()) return composerText();
+			}
 			document.execCommand('insertText', false, text);
 			const shown = composerText();
 			if (text && !shown) {
@@ -340,6 +457,8 @@ const jsDismissDialogs = `
 				const text = (d.innerText || d.textContent || "").toLowerCase();
 				const buttons = [...d.querySelectorAll("button")];
 				const gotIt = buttons.find((b) => okLabel(b.innerText || b.textContent));
+				// Whatever the language: a notice with one button can only be dismissed.
+				if (buttons.length === 1 && !d.querySelector("input, textarea, a[href]")) return buttons[0];
 				if (gotIt && (keys.some((k) => text.includes(k)) || okLabel(gotIt.innerText || gotIt.textContent))) {
 					return gotIt;
 				}
@@ -388,7 +507,7 @@ const jsClipboardHookInner = `
 
 const jsClipboardHookBoot = `(() => {` + jsClipboardHookInner + `})()`
 
-const jsCopyTurn = `
+const jsCopyTurn = jsKeyedCopyButton + `
 		function lastAssistantTurn() {
 			` + jsAssistantNodes + `
 			if (!nodes.length) return null;
@@ -397,6 +516,7 @@ const jsCopyTurn = `
 		function lastTurnCopyButton() {
 			const last = lastAssistantTurn();
 			if (!last) return null;
+			if (last.matches("[data-turn-key]")) return keyedTurnCopyButton(last);
 			const labeled = last.querySelector('[data-testid="copy-turn-action-button"], button[aria-label="Copy"], button[aria-label="Copy message"], button[title="Copy"]');
 			if (labeled && !labeled.closest("pre, code")) return labeled;
 			for (const b of last.querySelectorAll("button")) {
@@ -433,7 +553,7 @@ async function chatbangAuthHeaders() {
 		}
 	} catch (e) {}
 	if (!h["chatgpt-account-id"]) {
-		const m = document.cookie.match(/(?:^|;\\s*)_account=([^;]+)/);
+		const m = document.cookie.match(/(?:^|;\s*)_account=([^;]+)/);
 		if (m) h["chatgpt-account-id"] = decodeURIComponent(m[1].trim());
 	}
 	return h;
@@ -450,6 +570,7 @@ function chatbangAssistantRoot(nodes) {
 	if (!nodes || !nodes.length) return null;
 	return nodes[nodes.length - 1].closest('section[data-testid^="conversation-turn"]')
 		|| nodes[nodes.length - 1].closest('article')
+		|| nodes[nodes.length - 1].closest('[data-turn-key]')
 		|| nodes[nodes.length - 1];
 }
 function chatbangIsDownloadFileButton(btn) {
@@ -476,12 +597,13 @@ function chatbangMessageIDs(root) {
 		ids.push(v);
 	};
 	if (!root) return ids;
+	for (const el of root.querySelectorAll("[data-response-body]")) add(el.getAttribute("data-response-body"));
 	for (const el of root.querySelectorAll("[data-message-id], [data-messageId], [data-turn-id]")) {
 		add(el.getAttribute("data-message-id") || el.getAttribute("data-messageId") || el.getAttribute("data-turn-id"));
 	}
 	let el = root;
 	for (let i = 0; i < 12 && el; i++) {
-		for (const attr of ["data-message-id", "data-messageId", "data-turn-id"]) {
+		for (const attr of ["data-response-body", "data-message-id", "data-messageId", "data-turn-id"]) {
 			add(el.getAttribute && el.getAttribute(attr));
 		}
 		el = el.parentElement;
@@ -523,6 +645,24 @@ function chatbangNameFromDisposition(r) {
 	m = disp.match(/filename="?([^";]+)"?/i);
 	return m ? m[1] : "";
 }
+// File cards of the newer layout: a file name, and a button whose label contains
+// it ("Open preview of x.txt" in some language). The file always sits in the
+// interpreter's /mnt/data.
+function chatbangFileCards(root) {
+	const out = [];
+	const seen = new Set();
+	for (const body of root.querySelectorAll("[data-response-body]")) {
+		for (const btn of body.querySelectorAll("button[aria-label]")) {
+			const card = btn.parentElement;
+			const name = (card.textContent || "").trim();
+			if (!/^[^\/\n]{1,200}\.[A-Za-z0-9]{1,10}$/.test(name) || seen.has(name)) continue;
+			if (!btn.getAttribute("aria-label").includes(name) || card.querySelectorAll("button").length < 2) continue;
+			seen.add(name);
+			out.push({ id: body.getAttribute("data-response-body"), path: "sandbox:/mnt/data/" + name });
+		}
+	}
+	return out;
+}
 function chatbangFindDownloadTargets(root, wantLower) {
 	const out = [];
 	const seenBtn = new Set();
@@ -560,7 +700,7 @@ function chatbangLatestDownloadTarget(root, wantLower) {
 function chatbangMessageIDFrom(el) {
 	let mid = "";
 	for (let i = 0; i < 12 && el; i++) {
-		for (const attr of ["data-message-id", "data-messageId", "data-turn-id"]) {
+		for (const attr of ["data-response-body", "data-message-id", "data-messageId", "data-turn-id"]) {
 			const v = el.getAttribute && el.getAttribute(attr);
 			if (v) { mid = v; break; }
 		}
@@ -583,8 +723,8 @@ function chatbangExtractDownloadURLs(container) {
 	};
 	if (!container) return urls;
 	const blob = (container.innerHTML || "") + "\n" + (container.outerHTML || "");
-	for (const m of blob.matchAll(/\/backend-api\/conversation\/[^"'\\s]+?\/interpreter\/download\?[^"'\\s<>)]+/g)) add(m[0]);
-	for (const m of blob.matchAll(/\/backend-api\/estuary\/content\?[^"'\\s<>)]+/g)) add(m[0]);
+	for (const m of blob.matchAll(/\/backend-api\/conversation\/[^"'\s]+?\/interpreter\/download\?[^"'\s<>)]+/g)) add(m[0]);
+	for (const m of blob.matchAll(/\/backend-api\/estuary\/content\?[^"'\s<>)]+/g)) add(m[0]);
 	for (const a of container.querySelectorAll('a[href*="interpreter/download"], a[href*="estuary/content"]')) {
 		add(a.getAttribute("href"));
 	}
