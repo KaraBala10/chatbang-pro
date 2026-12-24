@@ -4,6 +4,12 @@ All notable changes to Chatbang Pro are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- **Skill for AI agents** — `skills/chatbang-pro/SKILL.md` teaches Claude Code and similar agents to use chatbang-pro
+
 ## [1.7.0] - 2026-12-24
 
 **Chatbang Pro — a proper editor for chats**

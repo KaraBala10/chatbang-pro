@@ -11,6 +11,7 @@
     <a href="#install">Install</a> ·
     <a href="#usage">Usage</a> ·
     <a href="#scripts">Scripts</a> ·
+    <a href="#ai-agents">AI agents</a> ·
     <a href="#settings">Settings</a> ·
     <a href="#troubleshooting">Troubleshooting</a> ·
     <a href="CHANGELOG.md">Changelog</a>
@@ -152,6 +153,17 @@ chatbang-pro -m "Write a haiku about rivers" 2>/dev/null | sed '1d;$d'
 - `-m` reads piped input. In a loop such as `while read`, add `< /dev/null` so that it does not consume the lines.
 - Piped text over 30,000 bytes is attached as a file, which counts toward ChatGPT's upload limit.
 - Commands can run at the same time; each one beyond the first starts a browser of its own, up to nine in total.
+
+## AI agents
+
+[`skills/chatbang-pro/SKILL.md`](skills/chatbang-pro/SKILL.md) teaches Claude Code, and other agents that read `SKILL.md` files, to use chatbang-pro: how to ask, attach files, and read the answer, and when to check with you before sending something. For Claude Code:
+
+```bash
+mkdir -p ~/.claude/skills/chatbang-pro
+curl -fL https://raw.githubusercontent.com/KaraBala10/chatbang-pro/main/skills/chatbang-pro/SKILL.md -o ~/.claude/skills/chatbang-pro/SKILL.md
+```
+
+Then ask for it in your own words, such as "get a second opinion from ChatGPT on this function", or type `/chatbang-pro`.
 
 ## Settings
 
