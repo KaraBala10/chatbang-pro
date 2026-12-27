@@ -141,7 +141,7 @@ func (r *report) checkChat(browser, profileDir, imagesDir, filesDir string, head
 	if s.loggedIn() {
 		r.ok("Login", "active")
 	} else {
-		r.warn("Login", "not logged in; some features need it (chatbang-pro --config)")
+		r.warn("Login", "ChatGPT did not say whether the login is active")
 	}
 	r.ok("Message box", "found")
 	if _, err := findFileInput(s.ctx); err != nil {

@@ -21,7 +21,10 @@ func dismissBlockingDialogs(ctx context.Context) bool {
 	if err := chromedp.Run(ctx, chromedp.Evaluate(markJS, &found)); err != nil || !found {
 		return false
 	}
-	_ = chromedp.Run(ctx, chromedp.Click(`[data-chatbang-dismiss="1"]`, chromedp.ByQuery))
+	// A click waits for its target to be visible, without a limit of its own.
+	clickCtx, cancel := context.WithTimeout(ctx, clickTimeout)
+	_ = chromedp.Run(clickCtx, chromedp.Click(`[data-chatbang-dismiss="1"]`, chromedp.ByQuery))
+	cancel()
 	clickJS := `(() => {
 		const b = document.querySelector("[data-chatbang-dismiss]");
 		if (!b) return false;

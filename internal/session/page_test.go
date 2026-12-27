@@ -2,10 +2,12 @@ package session
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -253,5 +255,83 @@ func TestTemporaryChatIsNeverReopened(t *testing.T) {
 	s.announceConversationURL()
 	if s.shownChat {
 		t.Fatal("link of a temporary chat was shown")
+	}
+}
+
+func TestLiveGuestPage(t *testing.T) {
+	exe := os.Getenv("CHATBANG_LIVE_BROWSER")
+	if exe == "" {
+		t.Skip("set CHATBANG_LIVE_BROWSER to a Chromium-based executable")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/auth/session" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		_, _ = w.Write([]byte(`<body><div role="dialog" style="display:none">Too many requests<button>Got it</button></div>
+			<form data-chatgpt-composer><div contenteditable="true" role="textbox"></div></form>`))
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	alloc, allocCancel := chromedp.NewExecAllocator(context.Background(),
+		append(chromedp.DefaultExecAllocatorOptions[:], chromedp.ExecPath(exe), chromedp.UserDataDir(dir))...)
+	root, cancel := chromedp.NewContext(alloc, chromedp.WithErrorf(suppressChromedpNoise))
+	defer config.CloseBrowser(root, cancel, allocCancel, dir)
+	ctx, timeout := context.WithTimeout(root, 30*time.Second)
+	defer timeout()
+	if err := chromedp.Run(ctx, goTo(srv.URL)); err != nil {
+		t.Fatal(err)
+	}
+	begun := time.Now()
+	if dismissBlockingDialogs(ctx) || time.Since(begun) > time.Second {
+		t.Errorf("a hidden dialog was clicked, after %s", time.Since(begun))
+	}
+	if err := waitForChatReady(ctx, srv.URL); !errors.Is(err, ErrLoginRequired) {
+		t.Errorf("guest page: %v, want the login message", err)
+	}
+}
+
+func TestLiveWaitForLogin(t *testing.T) {
+	exe := os.Getenv("CHATBANG_LIVE_BROWSER")
+	if exe == "" {
+		t.Skip("set CHATBANG_LIVE_BROWSER to a Chromium-based executable")
+	}
+	var in atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/auth/session" && in.Load() {
+			_, _ = w.Write([]byte(`{"accessToken":"made-up"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	alloc, allocCancel := chromedp.NewExecAllocator(context.Background(),
+		append(chromedp.DefaultExecAllocatorOptions[:], chromedp.ExecPath(exe), chromedp.UserDataDir(dir))...)
+	ctx, cancel := chromedp.NewContext(alloc, chromedp.WithErrorf(suppressChromedpNoise))
+	defer config.CloseBrowser(ctx, cancel, allocCancel, dir)
+	if err := chromedp.Run(ctx, goTo(srv.URL)); err != nil {
+		t.Fatal(err)
+	}
+
+	var out strings.Builder
+	pressed := make(chan struct{})
+	close(pressed)
+	if err := waitForLogin(ctx, &out, pressed, 0); err == nil || !strings.Contains(out.String(), "Log in to ChatGPT") {
+		t.Fatalf("Enter should give up: %v, %q", err, out.String())
+	}
+
+	out.Reset()
+	time.AfterFunc(2*time.Second, func() { in.Store(true) })
+	noEnter := enterPressed(strings.NewReader("")) // no terminal
+	if err := waitForLogin(ctx, &out, noEnter, time.Minute); err != nil || out.Len() != 0 {
+		t.Fatalf("login not noticed: %v, %q", err, out.String())
+	}
+
+	in.Store(false)
+	time.AfterFunc(time.Second, func() { config.ReleaseProfile(dir) }) // the window is closed
+	if err := waitForLogin(ctx, &out, noEnter, time.Minute); err == nil || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("closed window: %v", err)
 	}
 }

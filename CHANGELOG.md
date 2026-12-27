@@ -4,11 +4,23 @@ All notable changes to Chatbang Pro are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [1.7.1] - 2026-12-27
+
+**Chatbang Pro — expired logins no longer hang**
 
 ### Added
 
 - **Skill for AI agents** — `skills/chatbang-pro/SKILL.md` teaches Claude Code and similar agents to use chatbang-pro
+
+### Changed
+
+- `--config` notices by itself that you are logged in, then saves and closes the window; there is no Enter to press any more
+
+### Fixed
+
+- An expired login is recognized again: ChatGPT now shows guests a message box, and commands hung instead of asking to log in
+- Commands waiting forever for a dialog that ChatGPT keeps hidden in the page
+- `--stop` and `--config` being refused for good when a page in the background browser was stuck
 
 ## [1.7.0] - 2026-12-24
 

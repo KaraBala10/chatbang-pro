@@ -41,7 +41,7 @@ Type a prompt at `+"`> `"+`, wait for `+"`[Thinking...]`"+`, then read the reply
 ## First-time setup
 
 1. Install a Chromium-based browser (Chromium, Chrome, Edge, Brave, etc.) under `+"`/bin`"+`, `+"`/usr/bin`"+`, or `+"`~/.local/bin`"+`.
-2. Run `+"`chatbang-pro --config`"+` — pick a browser that's already logged in to ChatGPT, or log in manually, then press **Enter**.
+2. Run `+"`chatbang-pro --config`"+` — pick a browser that's already logged in to ChatGPT, or log in manually. It finishes by itself once you are logged in.
 3. Start chatting: `+"`chatbang-pro`"+`
 
 ## Configuration file

@@ -1,11 +1,13 @@
 package session
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
@@ -53,48 +55,97 @@ func Setup(browser, profileDir, homeDir string) error {
 }
 
 func importProfile(browser, profileDir string, cookies []browsers.Cookie) error {
+	return setUpProfile(browser, profileDir, cookies)
+}
+
+// LoginProfile opens a visible browser to log in by hand.
+func LoginProfile(browser, profileDir string) error {
+	return setUpProfile(browser, profileDir, nil)
+}
+
+// setUpProfile opens ChatGPT in a window, with an imported login if there is
+// one, and saves the profile as soon as ChatGPT says somebody is logged in.
+func setUpProfile(browser, profileDir string, cookies []browsers.Cookie) error {
 	if err := config.PrepareProfile(profileDir); err != nil {
 		return err
 	}
-
 	allocatorCtx, allocCancel := chromedp.NewExecAllocator(
 		context.Background(),
 		config.AllocatorOptions(browser, profileDir, false)...,
 	)
 	ctx, ctxCancel := chromedp.NewContext(allocatorCtx, chromedp.WithErrorf(suppressChromedpNoise))
-	var once sync.Once
-	stop := func() {
-		once.Do(func() { config.CloseBrowser(ctx, ctxCancel, allocCancel, profileDir) })
-	}
-	defer stop()
+	defer config.CloseBrowser(ctx, ctxCancel, allocCancel, profileDir)
 
 	if err := chromedp.Run(ctx, chromedp.Navigate("about:blank")); err != nil {
-		return fmt.Errorf("could not open Chatbang browser: %w", err)
+		return fmt.Errorf("could not open the browser: %w", err)
 	}
 	if err := applyCookies(ctx, cookies); err != nil {
-		return fmt.Errorf("could not apply imported cookies: %w", err)
+		return fmt.Errorf("could not apply the imported login: %w", err)
 	}
 	if err := chromedp.Run(ctx, goTo(chaturl.DefaultURL)); err != nil {
 		return fmt.Errorf("could not open ChatGPT: %w", err)
 	}
 
-	if err := waitForChatReady(ctx, chaturl.DefaultURL); err != nil {
-		fmt.Println()
-		fmt.Println("Cookies were imported, but ChatGPT is not ready yet.")
-		fmt.Println("  1. Finish login in the open window if asked")
-		fmt.Println("  2. Start a chat so the page is ready")
-		fmt.Println("  3. Return here and press Enter to save")
-	} else {
-		fmt.Println()
-		fmt.Println("Session imported. ChatGPT is ready in this window.")
-		fmt.Println("Press Enter to save and close the browser.")
+	quiet := time.Duration(0)
+	if len(cookies) > 0 {
+		quiet = importGrace // usually nothing is left to do for the user
 	}
-	if err := waitEnter(); err != nil {
+	err := waitForLogin(ctx, os.Stdout, enterPressed(os.Stdin), quiet)
+	if err != nil {
 		return err
 	}
-	stop()
-	fmt.Println("Configuration saved.")
+	fmt.Println("Logged in. Saving and closing the browser…")
+	time.Sleep(cookieSettle)
 	return nil
+}
+
+const (
+	importGrace   = 12 * time.Second
+	loginTimeout  = 15 * time.Minute
+	loginInterval = 1500 * time.Millisecond
+	cookieSettle  = 2 * time.Second
+)
+
+// enterPressed delivers a value when Enter is pressed. The end of the input is
+// not a key: without a terminal there is just nobody to press it.
+func enterPressed(r io.Reader) <-chan struct{} {
+	pressed := make(chan struct{})
+	go func() {
+		if _, err := bufio.NewReader(r).ReadString('\n'); err == nil {
+			close(pressed)
+		}
+	}()
+	return pressed
+}
+
+// waitForLogin waits until ChatGPT says somebody is logged in. After quiet it
+// tells the user what to do. It leaves the page alone, as the user may be typing.
+func waitForLogin(ctx context.Context, out io.Writer, giveUp <-chan struct{}, quiet time.Duration) error {
+	start := time.Now()
+	asked := false
+	for time.Since(start) < loginTimeout {
+		if signedIn(ctx) {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return errors.New("the browser window was closed before the login was finished; run chatbang-pro --config to try again")
+		}
+		if !asked && time.Since(start) >= quiet {
+			asked = true
+			if quiet > 0 {
+				fmt.Fprintln(out, "\nThe copied login is not valid any more.")
+			}
+			fmt.Fprintln(out, "\nLog in to ChatGPT in the window that opened.")
+			fmt.Fprintln(out, "This goes on by itself once you are logged in. Press Enter here to give up.")
+		}
+		select {
+		case <-giveUp:
+			return errors.New("not logged in; run chatbang-pro --config to try again")
+		case <-ctx.Done():
+		case <-time.After(loginInterval):
+		}
+	}
+	return fmt.Errorf("nobody logged in within %s; run chatbang-pro --config to try again", loginTimeout)
 }
 
 func applyCookies(ctx context.Context, cookies []browsers.Cookie) error {

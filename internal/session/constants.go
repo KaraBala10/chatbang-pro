@@ -4,6 +4,7 @@ import "time"
 
 const (
 	navTimeout             = 60 * time.Second
+	clickTimeout           = 2 * time.Second
 	loadGrace              = 5 * time.Second
 	openTimeout            = 75 * time.Second
 	pollIntervalActive     = 200 * time.Millisecond
@@ -456,8 +457,11 @@ const jsDismissDialogs = `
 			for (const d of document.querySelectorAll('[role="dialog"], [role="alertdialog"]')) {
 				const state = (d.getAttribute("data-state") || "open").toLowerCase();
 				if (state === "closed" || state === "hidden") continue;
+				// The page keeps dialogs that are not open in the document as well.
+				const seen = (el) => el.getClientRects().length > 0 && !el.closest("[inert]") && getComputedStyle(el).visibility !== "hidden";
+				if (!seen(d)) continue;
 				const text = (d.innerText || d.textContent || "").toLowerCase();
-				const buttons = [...d.querySelectorAll("button")];
+				const buttons = [...d.querySelectorAll("button")].filter(seen);
 				const gotIt = buttons.find((b) => okLabel(b.innerText || b.textContent));
 				// Whatever the language: a notice with one button can only be dismissed.
 				if (buttons.length === 1 && !d.querySelector("input, textarea, a[href]")) return buttons[0];

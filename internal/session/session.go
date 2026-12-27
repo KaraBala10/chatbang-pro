@@ -1,7 +1,6 @@
 package session
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -131,6 +130,12 @@ func (s *Session) Alive() bool {
 	defer cancel()
 	var ok bool
 	return chromedp.Run(ctx, chromedp.Evaluate(`true`, &ok)) == nil && ok
+}
+
+// Kill ends the browser of a page that no longer reacts. Whatever waits for it
+// then fails; Close is still needed.
+func (s *Session) Kill() {
+	config.ReleaseProfile(s.profileDir)
 }
 
 // Interrupt stops the reply being written, like Ctrl+C does.
@@ -453,51 +458,6 @@ func (s *Session) beginCapture() *pendingConv {
 		return nil
 	}
 	return s.capture.begin()
-}
-
-// LoginProfile opens a visible browser for first-time setup.
-func LoginProfile(browser, profileDir string) error {
-	if err := config.PrepareProfile(profileDir); err != nil {
-		return err
-	}
-
-	fmt.Println("Opening browser for ChatGPT setup...")
-
-	allocatorCtx, allocCancel := chromedp.NewExecAllocator(
-		context.Background(),
-		config.AllocatorOptions(browser, profileDir, false)...,
-	)
-	ctx, ctxCancel := chromedp.NewContext(allocatorCtx, chromedp.WithErrorf(suppressChromedpNoise))
-	var once sync.Once
-	stop := func() {
-		once.Do(func() { config.CloseBrowser(ctx, ctxCancel, allocCancel, profileDir) })
-	}
-	defer stop()
-
-	if err := chromedp.Run(ctx, chromedp.Navigate(chaturl.DefaultURL)); err != nil {
-		return fmt.Errorf("could not open ChatGPT in browser: %w", err)
-	}
-
-	fmt.Println()
-	fmt.Println("A browser window should be open.")
-	fmt.Println("  1. Log in to ChatGPT (if needed)")
-	fmt.Println("  2. Start a chat so the page is ready")
-	fmt.Println("  3. Return here and press Enter to save and close the browser")
-	if err := waitEnter(); err != nil {
-		return err
-	}
-	stop()
-	fmt.Println("Configuration saved.")
-	return nil
-}
-
-func waitEnter() error {
-	fmt.Print("\nPress Enter when finished: ")
-	reader := bufio.NewReader(os.Stdin)
-	if _, err := reader.ReadString('\n'); err != nil {
-		return fmt.Errorf("setup was not confirmed: %w", err)
-	}
-	return nil
 }
 
 func (s *Session) openTab() error {
@@ -922,6 +882,8 @@ func sendComposer(ctx context.Context) error {
 }
 
 func sendComposerEnter(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*clickTimeout)
+	defer cancel()
 	return chromedp.Run(ctx,
 		chromedp.Click(composerSelector, chromedp.ByQuery),
 		chromedp.SendKeys(composerSelector, kb.Enter, chromedp.ByQuery),

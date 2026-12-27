@@ -54,7 +54,7 @@ If the command is not found afterwards, add `~/.local/bin` to your `PATH`.
 chatbang-pro --config
 ```
 
-Pick a browser where you are already logged in to ChatGPT to copy that login, or log in by hand in the window that opens. Then press Enter.
+Pick a browser where you are already logged in to ChatGPT to copy that login, or log in by hand in the window that opens. It continues by itself as soon as you are logged in.
 
 To update, repeat step 2.
 

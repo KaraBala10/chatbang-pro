@@ -118,11 +118,11 @@ func tryActivateCustomGPT(ctx context.Context, gptPrefix string) error {
 // ErrLoginRequired means the browser profile has no active ChatGPT login.
 var ErrLoginRequired = errors.New("ChatGPT is not logged in (the saved session is missing or expired); run chatbang-pro --config to log in again")
 
-// loginRequired reports whether ChatGPT is asking for a login instead of
-// showing the composer. It is false while the answer is unknown.
+// loginRequired reports whether nobody is logged in. The message box says
+// nothing about it: ChatGPT shows one to guests too, but does not let them use
+// everything. It is false while the answer is unknown.
 func loginRequired(ctx context.Context) bool {
 	const js = `(async () => {
-		if (` + jsComposerEl + `) return false;
 		if (location.hostname === 'auth.openai.com' || /^\/auth\/(login|error)/.test(location.pathname)) return true;
 		if (document.readyState !== 'complete') return false;
 		try {
@@ -140,11 +140,15 @@ func loginRequired(ctx context.Context) bool {
 }
 
 // loggedIn asks ChatGPT whether the profile has an active login.
-func (s *Session) loggedIn() bool {
+func (s *Session) loggedIn() bool { return signedIn(s.ctx) }
+
+func signedIn(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	const js = `fetch('/api/auth/session', { credentials: 'include', signal: AbortSignal.timeout(8000) })
 		.then((r) => r.json()).then((d) => !!(d && d.accessToken)).catch(() => false)`
 	var ok bool
-	return chromedp.Run(s.ctx, chromedp.Evaluate(js, &ok, awaitPromise)) == nil && ok
+	return chromedp.Run(ctx, chromedp.Evaluate(js, &ok, awaitPromise)) == nil && ok
 }
 
 // waitForLoad gives the page a moment to finish loading, so that its buttons
@@ -158,6 +162,15 @@ func waitForLoad(ctx context.Context) {
 		}
 		time.Sleep(pollIntervalDone)
 	}
+}
+
+// loggedOut asks twice, so that one odd answer does not end a session.
+func loggedOut(ctx context.Context) bool {
+	if !loginRequired(ctx) {
+		return false
+	}
+	time.Sleep(time.Second)
+	return loginRequired(ctx)
 }
 
 func waitForChatReady(ctx context.Context, chatURL string) error {
@@ -208,6 +221,9 @@ func waitForChatReady(ctx context.Context, chatURL string) error {
 		}
 		if ready {
 			waitForLoad(ctx)
+			if loggedOut(ctx) {
+				return ErrLoginRequired
+			}
 			return chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond))
 		}
 		if time.Now().After(nextLoginCheck) {

@@ -18,6 +18,7 @@ type fakeChat struct {
 	opened      []string
 	openErr     error
 	closed      int
+	killed      bool
 	started     chan struct{}
 	interrupted chan struct{}
 	loading     chan struct{} // when set, Open waits for it
@@ -37,6 +38,17 @@ func (c *fakeChat) RunTurn(prompt string, _ []string) error {
 	switch prompt {
 	case "fail":
 		return errors.New("it broke")
+	case "stuck": // ignores Interrupt, ends with the browser
+		c.started <- struct{}{}
+		for {
+			c.mu.Lock()
+			killed := c.killed
+			c.mu.Unlock()
+			if killed {
+				return errors.New("closed")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 	case "slow":
 		c.started <- struct{}{}
 		<-c.interrupted
@@ -51,7 +63,13 @@ func (c *fakeChat) RunTurn(prompt string, _ []string) error {
 	return nil
 }
 
-func (c *fakeChat) Interrupt()  { c.interrupted <- struct{}{} }
+func (c *fakeChat) Interrupt() { c.interrupted <- struct{}{} }
+func (c *fakeChat) Kill() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.killed = true
+}
+
 func (c *fakeChat) Alive() bool { return true }
 func (c *fakeChat) Close() {
 	c.mu.Lock()
@@ -68,9 +86,13 @@ type harness struct {
 }
 
 func start(t *testing.T, idle time.Duration) *harness {
+	return startServer(t, idle, 0)
+}
+
+func startServer(t *testing.T, idle, grace time.Duration) *harness {
 	h := &harness{t: t, dir: t.TempDir(), ended: make(chan error, 1),
 		chat: &fakeChat{started: make(chan struct{}, 1), interrupted: make(chan struct{}, 4)}}
-	srv := &Server{StateDir: h.dir, Build: "b1", Idle: idle, NewChat: func(string) (Chat, error) {
+	srv := &Server{StateDir: h.dir, Build: "b1", Idle: idle, grace: grace, NewChat: func(string) (Chat, error) {
 		h.made++
 		return h.chat, nil
 	}}
@@ -264,6 +286,26 @@ func TestKilledCommandStopsReply(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("reply kept running")
+}
+
+func TestStuckPageIsClosed(t *testing.T) {
+	h := startServer(t, time.Minute, 100*time.Millisecond)
+	conn, err := dial(h.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	null, _ := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	go func() { _, _ = exchange(conn, turnOf("u", "stuck"), null, null) }()
+	<-h.chat.started
+	_ = conn.CloseWrite() // the command was killed
+	for range 100 {
+		if a, _, _ := h.ask(request{Kind: kindQuit}); a == answerQuit {
+			h.waitEnd()
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("a page that ignores Ctrl+C blocks the server")
 }
 
 func TestOldBuildAndIdleQuit(t *testing.T) {

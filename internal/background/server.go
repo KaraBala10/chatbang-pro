@@ -16,12 +16,18 @@ import (
 	"github.com/fatih/color"
 )
 
+// stopGrace is how long a reply gets to end after Ctrl+C. It may still have to
+// fetch the text written so far.
+const stopGrace = 20 * time.Second
+
 // Chat is a browser session that answers prompts.
 type Chat interface {
 	// Open shows a new, empty chat at url.
 	Open(url string) error
 	RunTurn(prompt string, files []string) error
 	Interrupt()
+	// Kill ends the browser from outside while RunTurn is still busy with it.
+	Kill()
 	Alive() bool
 	Close()
 }
@@ -32,12 +38,13 @@ type Server struct {
 	Build    string
 	Idle     time.Duration // quit after this long without a command
 	NewChat  func(url string) (Chat, error)
+	grace    time.Duration // stopGrace unless a test sets it
 
 	chat    Chat
 	ready   string // url of the empty chat that is loaded, if any
 	work    sync.Mutex
-	busy    atomic.Bool            // a command was accepted and is not answered yet
-	current atomic.Pointer[func()] // interrupts the reply being written
+	busy    atomic.Bool          // a command was accepted and is not answered yet
+	current atomic.Pointer[Chat] // the chat that is answering
 	quit    chan struct{}
 	quitOne sync.Once
 }
@@ -67,6 +74,9 @@ func (s *Server) Run(stop <-chan struct{}) error {
 	defer ln.Close()
 
 	s.quit = make(chan struct{})
+	if s.grace == 0 {
+		s.grace = stopGrace
+	}
 	conns := make(chan *net.UnixConn)
 	go func() {
 		for {
@@ -97,8 +107,8 @@ func (s *Server) Run(stop <-chan struct{}) error {
 		select {
 		case <-stop:
 			s.quitOne.Do(func() { close(s.quit) })
-			if interrupt := s.current.Load(); interrupt != nil {
-				(*interrupt)()
+			if chat := s.current.Load(); chat != nil {
+				s.abandon(*chat, s.idleWork)
 			}
 			return nil
 		case <-s.quit:
@@ -213,8 +223,8 @@ func (s *Server) turn(req request, out output, commands *bufio.Reader) (err erro
 	}
 	s.ready = ""
 
-	interrupt := s.chat.Interrupt
-	s.current.Store(&interrupt)
+	chat := s.chat
+	s.current.Store(&chat)
 	defer s.current.Store(nil)
 	over := make(chan struct{})
 	defer close(over)
@@ -224,7 +234,7 @@ func (s *Server) turn(req request, out output, commands *bufio.Reader) (err erro
 		select {
 		case <-over:
 		default:
-			interrupt()
+			s.abandon(chat, func() bool { return isClosed(over) })
 		}
 	}()
 	if err := s.chat.RunTurn(req.Message, req.Files); err != nil {
@@ -232,6 +242,31 @@ func (s *Server) turn(req request, out output, commands *bufio.Reader) (err erro
 		return err
 	}
 	return nil
+}
+
+// abandon stops the reply being written. A page that does not react has its browser
+// ended, or it would keep every later command waiting.
+func (s *Server) abandon(chat Chat, done func() bool) {
+	chat.Interrupt()
+	go func() {
+		for deadline := time.Now().Add(s.grace); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			if done() {
+				return
+			}
+		}
+		chat.Kill()
+	}()
+}
+
+func (s *Server) idleWork() bool { return !s.busy.Load() }
+
+func isClosed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Server) closeChat() {
